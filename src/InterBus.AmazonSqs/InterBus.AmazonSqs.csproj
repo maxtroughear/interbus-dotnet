@@ -10,6 +10,7 @@
         <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.100.1" />
         <PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.1.100.1" />
         <PackageReference Include="AWSSDK.SQS" Version="4.1.100.1" />
+        <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="..\InterBus\InterBus.csproj"/>

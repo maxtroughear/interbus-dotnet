@@ -7,6 +7,7 @@
     </PropertyGroup>
     <ItemGroup>
         <PackageReference Include="AWSSDK.S3" Version="4.1.100.2" />
+        <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="..\InterBus\InterBus.csproj" />

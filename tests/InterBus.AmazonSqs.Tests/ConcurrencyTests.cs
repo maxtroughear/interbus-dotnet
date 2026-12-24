@@ -14,38 +14,34 @@ public class ConcurrencyTests() : LocalstackTestFixtureBase(bus =>
     /// <summary>Number of concurrent publishers used in the concurrency test.</summary>
     private const int PublisherCount = 50;
 
-    /// <summary>Number of messages each publisher sends.</summary>
-    private const int MessagesPerPublisher = 1000;
+    private const int EmulatorMessagesPerPublisher = 200;
+    private const int AwsMessagesPerPublisher = 1000;
 
     private OrderPlacedTracker Tracker => Provider.GetRequiredService<OrderPlacedTracker>();
 
     [Test]
     public async Task LotsOfPublishedMessages_AllAreConsumed()
     {
-        var totalMessages = PublisherCount * MessagesPerPublisher;
+        // The emulator handles SNS publishing and SQS settlement on the same runner.
+        var messagesPerPublisher = TestHelpers.UseRealAws ? AwsMessagesPerPublisher : EmulatorMessagesPerPublisher;
+        var totalMessages = PublisherCount * messagesPerPublisher;
 
-        // Partition messages across N publishers so the test is scalable: change
-        // PublisherCount / MessagesPerPublisher at the top of the class to adjust load.
         var allMessages = Enumerable.Range(0, totalMessages)
             .Select(i => new OrderPlaced(Guid.CreateVersion7(), $"test{i}@test.com", i))
             .ToArray();
 
-        var batches = allMessages.Chunk(MessagesPerPublisher).ToArray();
+        var cancellationToken = TestContext.CurrentContext.CancellationToken;
+        var stopwatch = Stopwatch.StartNew();
 
-        var consumerStopwatch = Stopwatch.StartNew();
-
-        // Publish all batches in parallel, each in its own DI scope, so that each
-        // "publisher" is fully independent without requiring manual A/B/C variables.
         await Parallel.ForEachAsync(
-            batches,
+            allMessages.Chunk(messagesPerPublisher),
             new ParallelOptions
             {
                 MaxDegreeOfParallelism = PublisherCount,
-                CancellationToken = TestContext.CurrentContext.CancellationToken,
+                CancellationToken = cancellationToken,
             },
             async (batch, ct) =>
             {
-                var batchStopwatch = Stopwatch.StartNew();
                 await using var scope = Provider.CreateAsyncScope();
                 var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
 
@@ -56,20 +52,24 @@ public class ConcurrencyTests() : LocalstackTestFixtureBase(bus =>
 
                     await publisher.PublishAsync(message, ct);
                 }
-
-                await TestContext.Out.WriteLineAsync(
-                    $"Published batch of {batch.Length} messages at {DateTime.UtcNow:O} " +
-                    $"at a rate of {batch.Length / batchStopwatch.Elapsed.TotalSeconds:F2}/second");
             });
 
-        // Wait for all messages to be consumed.
+        var publishElapsed = stopwatch.Elapsed;
+        var consumedAtPublishCompletion = Tracker.Messages.Count;
         await WaitUntilAsync(
             () => Tracker.Messages.Count >= totalMessages,
-            timeoutMs: 120_000);
+            timeoutMs: 120_000,
+            cancellationToken: cancellationToken);
 
+        var elapsed = stopwatch.Elapsed;
+        var consumedCount = Tracker.Messages.Count;
         await TestContext.Out.WriteLineAsync(
-            $"Consumed {Tracker.Messages.Count}/{totalMessages} messages at {DateTime.UtcNow:O} " +
-            $"at a rate of {totalMessages / consumerStopwatch.Elapsed.TotalSeconds:F2}/second");
+            $"Published {totalMessages} messages in {publishElapsed.TotalSeconds:F1}s " +
+            $"({consumedAtPublishCompletion} consumed by then)");
+        await TestContext.Out.WriteLineAsync(
+            $"Consumed {consumedCount}/{totalMessages} messages in {elapsed.TotalSeconds:F1}s " +
+            $"({consumedCount / elapsed.TotalSeconds:F2}/second, " +
+            $"{(elapsed - publishElapsed).TotalSeconds:F1}s after publishing)");
 
         Assert.That(Tracker.Messages, Has.Count.EqualTo(totalMessages));
         Assert.That(

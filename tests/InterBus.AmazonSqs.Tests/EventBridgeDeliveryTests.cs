@@ -24,7 +24,7 @@ public sealed class EventBridgeDeliveryTests
     /// The role must have <c>sqs:SendMessage</c> permission on the target queue and a trust policy
     /// allowing <c>scheduler.amazonaws.com</c> to call <c>sts:AssumeRole</c>.
     /// Read from the <c>INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN</c> environment variable when running
-    /// against real AWS (set in CI via the <c>test-sqs-aws</c> workflow job).
+    /// against real AWS (set in CI via the <c>test-aws-live</c> workflow job).
     /// </summary>
     private static string SchedulerRoleArn =>
         Environment.GetEnvironmentVariable("INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN")

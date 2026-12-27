@@ -18,7 +18,12 @@ namespace InterBus.S3.Tests;
 public sealed class S3ClaimCheckTests
 {
     private static readonly LocalStackContainer? Container =
-        new LocalStackBuilder("ministackorg/ministack:full").Build();
+        string.Equals(
+            Environment.GetEnvironmentVariable("INTERBUS_USE_REAL_AWS"),
+            "true",
+            StringComparison.OrdinalIgnoreCase)
+            ? null
+            : new LocalStackBuilder("ministackorg/ministack:full").Build();
 
     private IAmazonS3 _s3Client = null!;
     private string _bucketName = string.Empty;
@@ -195,12 +200,17 @@ public sealed class S3ClaimCheckTests
     // Helpers
     // -----------------------------------------------------------------------
 
-    private AWSOptions CreateAwsOptions() => new()
+    private static AWSOptions CreateAwsOptions()
     {
-        Credentials = new BasicAWSCredentials("test", "test"),
-        Region = RegionEndpoint.USEast1,
-        DefaultClientConfig = { ServiceURL = Container!.GetConnectionString() },
-    };
+        var options = new AWSOptions { Region = RegionEndpoint.USEast1 };
+        if (Container is not null)
+        {
+            options.Credentials = new BasicAWSCredentials("test", "test");
+            options.DefaultClientConfig.ServiceURL = Container.GetConnectionString();
+        }
+
+        return options;
+    }
 
     private async Task<(ServiceProvider Provider, CancellationTokenSource Cts)> StartBusAsync(
         Action<IServiceCollection> registerServices,

@@ -6,6 +6,8 @@ sidebar_position: 2
 
 ## Installation
 
+InterBus supports .NET 10 and .NET 11.
+
 Add the core package. For local development and tests, the in-memory transport is the easiest place to start:
 
 ```bash

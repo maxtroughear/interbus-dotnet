@@ -1,0 +1,7 @@
+<Project>
+    <Import Project="../Directory.Build.props" />
+
+    <PropertyGroup Condition="'$(MSBuildProjectName)' != 'InterBus.SourceGenerator'">
+        <TargetFrameworks>$(InterBusTargetFrameworks)</TargetFrameworks>
+    </PropertyGroup>
+</Project>

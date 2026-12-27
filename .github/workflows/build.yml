@@ -270,7 +270,7 @@ jobs:
       - name: Test
         run: >
           dotnet test tests/InterBus.EntityFrameworkCore.SqlServer.IntegrationTests/InterBus.EntityFrameworkCore.SqlServer.IntegrationTests.csproj
-          --no-build --configuration Release --verbosity normal
+          --no-build --configuration Release --verbosity normal --max-parallel-test-modules 1
 
   test-azure-service-bus:
     name: Test - Azure Service Bus
@@ -290,7 +290,7 @@ jobs:
       - name: Test
         run: >
           dotnet test tests/InterBus.AzureServiceBus.Tests/InterBus.AzureServiceBus.Tests.csproj
-          --no-build --configuration Release --verbosity normal
+          --no-build --configuration Release --verbosity normal --max-parallel-test-modules 1
 
   aot-publish:
     name: Native AOT Publish and Run

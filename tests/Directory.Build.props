@@ -1,5 +1,8 @@
 <Project>
+    <Import Project="../Directory.Build.props" />
+
     <PropertyGroup>
+        <TargetFrameworks>$(InterBusTargetFrameworks)</TargetFrameworks>
         <OutputType>Exe</OutputType>
         <EnableNUnitRunner>true</EnableNUnitRunner>
         <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>

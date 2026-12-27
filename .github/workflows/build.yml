@@ -4,7 +4,9 @@ on:
   push:
     branches: [ "main" ]
     paths:
+      - 'Directory.Build.props'
       - 'InterBus.slnx'
+      - 'global.json'
       - 'src/**'
       - 'tests/**'
       - 'samples/**'
@@ -12,7 +14,9 @@ on:
   pull_request:
     branches: [ "main" ]
     paths:
+      - 'Directory.Build.props'
       - 'InterBus.slnx'
+      - 'global.json'
       - 'src/**'
       - 'tests/**'
       - 'samples/**'
@@ -26,113 +30,92 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup .NET
+      - &setup-dotnet-tests
+        name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
+          global-json-file: global.json
           dotnet-version: '10.0.x'
 
       - name: Restore
-        run: dotnet restore
+        run: dotnet restore InterBus.slnx
 
       - name: Build
-        run: dotnet build --no-restore --configuration Release
+        id: build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
 
-      - name: Test
-        run: |
-          dotnet test tests/InterBus.Tests/InterBus.Tests.csproj \
-            --no-build --configuration Release --verbosity normal
-          dotnet test tests/InterBus.SourceGenerator.Tests/InterBus.SourceGenerator.Tests.csproj \
-            --no-build --configuration Release --verbosity normal
-          dotnet test tests/InterBus.EntityFrameworkCore.Tests/InterBus.EntityFrameworkCore.Tests.csproj \
-            --no-build --configuration Release --verbosity normal
-          dotnet test tests/InterBus.TickerQ.Tests/InterBus.TickerQ.Tests.csproj \
-            --no-build --configuration Release --verbosity normal
-          dotnet test tests/InterBus.Hangfire.Tests/InterBus.Hangfire.Tests.csproj \
-            --no-build --configuration Release --verbosity normal
-
-  test-dynamodb-localstack:
-    name: Test - DynamoDB (LocalStack)
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --no-restore --configuration Release
-
-      - name: Test
+      - name: Test Core
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >
-          dotnet test tests/InterBus.DynamoDB.Tests/InterBus.DynamoDB.Tests.csproj
+          dotnet test tests/InterBus.Tests/InterBus.Tests.csproj
           --no-build --configuration Release --verbosity normal
-          
-  test-dynamodb-aws:
-    name: Test - DynamoDB (AWS)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
 
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v6.3.3
-        with:
-          role-to-assume: arn:aws:iam::404304993722:role/InterBus-GitHub-Actions
-          aws-region: us-east-1
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --no-restore --configuration Release
-
-      - name: Test
+      - name: Test Source Generator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >
-          dotnet test tests/InterBus.DynamoDB.Tests/InterBus.DynamoDB.Tests.csproj
+          dotnet test tests/InterBus.SourceGenerator.Tests/InterBus.SourceGenerator.Tests.csproj
           --no-build --configuration Release --verbosity normal
-        env:
-          INTERBUS_USE_REAL_AWS: 'true'
 
-  test-sqs-localstack:
-    name: Test - SQS (LocalStack)
+      - name: Test EF Core with SQLite
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.EntityFrameworkCore.Tests/InterBus.EntityFrameworkCore.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+      - name: Test TickerQ
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.TickerQ.Tests/InterBus.TickerQ.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+      - name: Test Hangfire
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.Hangfire.Tests/InterBus.Hangfire.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+      - name: Test Stateless
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.Stateless.Tests/InterBus.Stateless.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+  test-aws-ministack:
+    name: Test - AWS (MiniStack)
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
+      - *setup-dotnet-tests
 
       - name: Restore
-        run: dotnet restore
+        run: dotnet restore InterBus.slnx
 
       - name: Build
-        run: dotnet build --no-restore --configuration Release
+        id: build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
 
-      - name: Test
+      - name: Test SQS
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >
           dotnet test tests/InterBus.AmazonSqs.Tests/InterBus.AmazonSqs.Tests.csproj
           --no-build --configuration Release --verbosity normal
 
-  test-sqs-aws:
-    name: Test - SQS (AWS)
+      - name: Test DynamoDB
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.DynamoDB.Tests/InterBus.DynamoDB.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+      - name: Test S3
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.S3.Tests/InterBus.S3.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+  test-aws-live:
+    name: Test - AWS (Live)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -142,10 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
+      - *setup-dotnet-tests
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6.3.3
@@ -154,18 +134,36 @@ jobs:
           aws-region: us-east-1
 
       - name: Restore
-        run: dotnet restore
+        run: dotnet restore InterBus.slnx
 
       - name: Build
-        run: dotnet build --no-restore --configuration Release
+        id: build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
 
-      - name: Test
+      - name: Test SQS
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >
           dotnet test tests/InterBus.AmazonSqs.Tests/InterBus.AmazonSqs.Tests.csproj
           --no-build --configuration Release --verbosity normal
         env:
           INTERBUS_USE_REAL_AWS: 'true'
           INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN: 'arn:aws:iam::404304993722:role/InterBusSchedulerRole'
+
+      - name: Test DynamoDB
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.DynamoDB.Tests/InterBus.DynamoDB.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+        env:
+          INTERBUS_USE_REAL_AWS: 'true'
+
+      - name: Test S3
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.S3.Tests/InterBus.S3.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+        env:
+          INTERBUS_USE_REAL_AWS: 'true'
 
   test-rabbitmq:
     name: Test - RabbitMQ
@@ -174,16 +172,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
+      - *setup-dotnet-tests
 
       - name: Restore
-        run: dotnet restore
+        run: dotnet restore InterBus.slnx
 
       - name: Build
-        run: dotnet build --no-restore --configuration Release
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
 
       - name: Test
         run: >
@@ -194,125 +189,6 @@ jobs:
     name: Test - PostgreSQL
     runs-on: ubuntu-latest
 
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --no-restore --configuration Release
-
-      - name: Test
-        run: >
-          dotnet test tests/InterBus.PostgreSQL.Tests/InterBus.PostgreSQL.Tests.csproj
-          --no-build --configuration Release --verbosity normal
-
-  test-efcore-postgresql:
-    name: Test - EntityFrameworkCore (PostgreSQL)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --no-restore --configuration Release
-
-      - name: Test
-        run: >
-          dotnet test tests/InterBus.EntityFrameworkCore.PostgreSQL.IntegrationTests/InterBus.EntityFrameworkCore.PostgreSQL.IntegrationTests.csproj
-          --no-build --configuration Release --verbosity normal
-
-  test-efcore-sqlserver:
-    name: Test - EntityFrameworkCore (SQL Server)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --no-restore --configuration Release
-
-      - name: Test
-        run: >
-          dotnet test tests/InterBus.EntityFrameworkCore.SqlServer.IntegrationTests/InterBus.EntityFrameworkCore.SqlServer.IntegrationTests.csproj
-          --no-build --configuration Release --verbosity normal
-          
-  test-azure-service-bus:
-    name: Test - Azure Service Bus
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Restore
-        run: dotnet restore
-
-      - name: Build
-        run: dotnet build --no-restore --configuration Release
-
-      - name: Test
-        run: >
-          dotnet test tests/InterBus.AzureServiceBus.Tests/InterBus.AzureServiceBus.Tests.csproj
-          --no-build --configuration Release --verbosity normal
-
-  aot-publish:
-    name: Native AOT Publish and Run
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Install Native AOT prerequisites
-        run: sudo apt-get install -y clang zlib1g-dev
-
-      - name: Publish (Native AOT, linux-x64)
-        run: >
-          dotnet publish samples/Sample.InMemory.Aot/Sample.InMemory.Aot.csproj
-          --runtime linux-x64
-          --configuration Release
-
-      - name: Run native binary
-        run: samples/Sample.InMemory.Aot/bin/Release/net10.0/linux-x64/publish/Sample.InMemory.Aot
-
-  sample-postgresql:
-    name: Sample - PostgreSQL (Postgres 18)
-    runs-on: ubuntu-latest
     permissions:
       contents: read
 
@@ -333,21 +209,110 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
+      - *setup-dotnet-tests
+
+      - name: Restore
+        run: dotnet restore InterBus.slnx
+
+      - name: Build
+        id: build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
+
+      - name: Test PostgreSQL transport
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.PostgreSQL.Tests/InterBus.PostgreSQL.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+      - name: Test EF Core with PostgreSQL
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >
+          dotnet test tests/InterBus.EntityFrameworkCore.PostgreSQL.IntegrationTests/InterBus.EntityFrameworkCore.PostgreSQL.IntegrationTests.csproj
+          --no-build --configuration Release --verbosity normal
 
       - name: Install Native AOT prerequisites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: aot-prerequisites
         run: sudo apt-get install -y clang zlib1g-dev
 
       - name: Publish Sample.PostgreSQL (Native AOT, linux-x64)
+        if: ${{ !cancelled() && steps.aot-prerequisites.outcome == 'success' }}
+        id: aot-publish
         run: >
           dotnet publish samples/Sample.PostgreSQL/Sample.PostgreSQL.csproj
           --runtime linux-x64
           --configuration Release
+          --output "$RUNNER_TEMP/Sample.PostgreSQL"
 
       - name: Run Sample.PostgreSQL
-        run: samples/Sample.PostgreSQL/bin/Release/net10.0/linux-x64/publish/Sample.PostgreSQL
+        if: ${{ !cancelled() && steps.aot-publish.outcome == 'success' }}
+        run: '"$RUNNER_TEMP/Sample.PostgreSQL/Sample.PostgreSQL"'
         env:
           CONNECTIONSTRINGS__INTERBUS: "Host=localhost;Port=5432;Database=interbus;Username=postgres;Password=postgres"
+
+  test-efcore-sqlserver:
+    name: Test - SQL Server
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - *setup-dotnet-tests
+
+      - name: Restore
+        run: dotnet restore InterBus.slnx
+
+      - name: Build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
+
+      - name: Test
+        run: >
+          dotnet test tests/InterBus.EntityFrameworkCore.SqlServer.IntegrationTests/InterBus.EntityFrameworkCore.SqlServer.IntegrationTests.csproj
+          --no-build --configuration Release --verbosity normal
+
+  test-azure-service-bus:
+    name: Test - Azure Service Bus
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - *setup-dotnet-tests
+
+      - name: Restore
+        run: dotnet restore InterBus.slnx
+
+      - name: Build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
+
+      - name: Test
+        run: >
+          dotnet test tests/InterBus.AzureServiceBus.Tests/InterBus.AzureServiceBus.Tests.csproj
+          --no-build --configuration Release --verbosity normal
+
+  aot-publish:
+    name: Native AOT Publish and Run
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Install Native AOT prerequisites
+        run: sudo apt-get install -y clang zlib1g-dev
+
+      - name: Publish (Native AOT, linux-x64)
+        run: >
+          dotnet publish samples/Sample.InMemory.Aot/Sample.InMemory.Aot.csproj
+          --runtime linux-x64
+          --configuration Release
+          --output "$RUNNER_TEMP/Sample.InMemory.Aot"
+
+      - name: Run native binary
+        run: '"$RUNNER_TEMP/Sample.InMemory.Aot/Sample.InMemory.Aot"'

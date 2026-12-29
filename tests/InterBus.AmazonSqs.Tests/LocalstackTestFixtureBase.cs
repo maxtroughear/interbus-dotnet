@@ -9,7 +9,7 @@ using Testcontainers.LocalStack;
 
 namespace InterBus.AmazonSqs.Tests;
 
-public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configureBus)
+public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configureBus, string resourcePrefix = "")
 {
     protected readonly LocalStackContainer? Container = TestHelpers.CreateLocalStackContainer();
     protected ServiceProvider Provider;
@@ -40,8 +40,8 @@ public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configur
     public async Task SetupBase()
     {
         _runId = Guid.NewGuid().ToString("N")[..8];
-        QueuePrefix = $"q-{_runId}-";
-        TopicPrefix = $"t-{_runId}-";
+        QueuePrefix = $"q-{resourcePrefix}{_runId}-";
+        TopicPrefix = $"t-{resourcePrefix}{_runId}-";
         _cts = new CancellationTokenSource();
         
         var services = new ServiceCollection();

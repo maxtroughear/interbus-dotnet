@@ -1,6 +1,10 @@
 # interbus-dotnet
 
-Interoperable asynchronous messaging framework for .NET
+Interoperable asynchronous messaging framework for .NET 10 and .NET 11.
+
+Building the solution requires the .NET 11 SDK. Running the full test suite requires both the .NET 10 and .NET 11 runtimes.
+
+All sample projects target .NET 11.
 
 [Documentation](https://interbus.maxtroughear.dev)
 

@@ -51,6 +51,10 @@ await scheduler.ScheduleSendAsync<OrderPlacedConsumer, OrderPlaced>(
 a consumer queue; overloads also accept a queue name or URI. Both support absolute timestamps
 and relative delays, plus a configuration delegate for headers.
 
+Follow the same [destination provisioning rules](../explanation/architecture.md#destination-provisioning)
+for scheduled messages. Provision the queue before scheduling unless your provider and
+transport explicitly support creating it during delivery.
+
 ```csharp
 await scheduler.SchedulePublishAsync(
     message,

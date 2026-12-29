@@ -11,6 +11,8 @@ Use one TickerQ adapter per application. Both support scheduled publish, schedul
 
 When installing a TickerQ storage provider, use the same full TickerQ version as the adapter's tested line. The open-source adapter's package bounds keep its scheduler and utility assemblies on 10.4.0.
 
+The commercial adapter currently uses TickerQ 10.6.1 on both .NET targets. Upstream ships the same commercial release as 11.6.1 for .NET 11. The adapter's integration tests cover 10.6.1 as listed above. [TickerQ release history](https://tickerq.net/docs/changelog)
+
 ## Open-source host
 
 Install `InterBus.TickerQ.OpenSource` and import `InterBus.TickerQ.OpenSource.Extensions`. Register TickerQ in the application with `services.AddTickerQ(...)`, add the InterBus scheduler provider, and call `UseTickerQ()` on the built host. TickerQ 10.4.0 can run without a license certificate or application namespace.

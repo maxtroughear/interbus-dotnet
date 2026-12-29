@@ -1,7 +1,11 @@
 using TickerQ.Utilities.Entities;
 using TickerQ.Utilities.Interfaces.Managers;
 
+#if TICKERQ_OPEN_SOURCE
 namespace InterBus.TickerQ.OpenSource;
+#else
+namespace InterBus.TickerQ;
+#endif
 
 /// <summary>
 /// <see cref="IMessageSchedulingProvider"/> implementation that uses TickerQ to persist and fire

@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Globalization;
 using System.Text;
 
@@ -6,7 +7,7 @@ namespace InterBus.AzureServiceBus;
 internal static class AzureServiceBusScheduleId
 {
     public static string Encode(string entityPath, long sequenceNumber) =>
-        $"asb:v1:{Convert.ToBase64String(Encoding.UTF8.GetBytes(entityPath)).TrimEnd('=').Replace('+', '-').Replace('/', '_')}:{sequenceNumber.ToString(CultureInfo.InvariantCulture)}";
+        $"asb:v1:{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(entityPath))}:{sequenceNumber.ToString(CultureInfo.InvariantCulture)}";
 
     public static (string EntityPath, long SequenceNumber) Decode(string scheduleId)
     {
@@ -16,9 +17,7 @@ internal static class AzureServiceBusScheduleId
         {
             try
             {
-                var encoded = parts[2].Replace('-', '+').Replace('_', '/');
-                var path = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(
-                    encoded.PadRight((encoded.Length + 3) / 4 * 4, '=')));
+                var path = new UTF8Encoding(false, true).GetString(Base64Url.DecodeFromChars(parts[2]));
                 if (!string.IsNullOrWhiteSpace(path) && !path.Any(char.IsControl) &&
                     Encode(path, sequence) == scheduleId)
                     return (path, sequence);

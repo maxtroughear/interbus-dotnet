@@ -62,11 +62,34 @@ jobs:
           dotnet test tests/InterBus.EntityFrameworkCore.Tests/InterBus.EntityFrameworkCore.Tests.csproj
           --no-build --configuration Release --verbosity normal
 
-      - name: Test TickerQ
+      - name: Test TickerQ (OpenSource)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >
-          dotnet test tests/InterBus.TickerQ.Tests/InterBus.TickerQ.Tests.csproj
+          dotnet test tests/InterBus.TickerQ.OpenSource.Tests/InterBus.TickerQ.OpenSource.Tests.csproj
           --no-build --configuration Release --verbosity normal
+
+      - name: Test TickerQ (commercial)
+        if: >-
+          ${{ !cancelled() && steps.build.outcome == 'success' &&
+              github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          INTERBUS_TICKERQ_LICENSE_BASE64: ${{ secrets.INTERBUS_TICKERQ_LICENSE_BASE64 }}
+        run: |
+          if [[ -z "$INTERBUS_TICKERQ_LICENSE_BASE64" ]]; then
+            echo "::error::The INTERBUS_TICKERQ_LICENSE_BASE64 secret is required for the commercial TickerQ test."
+            exit 1
+          fi
+
+          umask 077
+          license_path=$(mktemp "$RUNNER_TEMP/tickerq.XXXXXX.tqlicense")
+          trap 'rm -f -- "$license_path"' EXIT
+          printf '%s' "$INTERBUS_TICKERQ_LICENSE_BASE64" | base64 --decode > "$license_path"
+          unset INTERBUS_TICKERQ_LICENSE_BASE64
+
+          INTERBUS_TICKERQ_LICENSE_PATH="$license_path" \
+            dotnet test tests/InterBus.TickerQ.Tests/InterBus.TickerQ.Tests.csproj \
+              --no-build --configuration Release --verbosity normal
 
       - name: Test Hangfire
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

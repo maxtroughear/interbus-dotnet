@@ -19,6 +19,11 @@ public sealed class EventBridgeDeliveryTests() : LocalstackTestFixtureBase(bus =
         sched.Directly().AddEventBridgeScheduler(opts => opts.TargetRoleArn = SchedulerRoleArn));
 }, resourcePrefix: "eb-")
 {
+    /// <summary>
+    /// Real AWS uses the role configured by <c>INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN</c>
+    /// in the <c>test-aws-live</c> workflow job. The role must trust
+    /// <c>scheduler.amazonaws.com</c> and allow <c>sqs:SendMessage</c> on the target queue.
+    /// </summary>
     private static string SchedulerRoleArn => TestHelpers.UseRealAws
         ? Environment.GetEnvironmentVariable("INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN")
           ?? "arn:aws:iam::123456789012:role/eventbridge-role"

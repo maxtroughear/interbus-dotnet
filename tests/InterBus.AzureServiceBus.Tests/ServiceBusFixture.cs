@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Azure.Identity;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -111,24 +112,57 @@ public abstract class ServiceBusFixture(Action<InterBusBuilder> configureBus)
     [TearDown]
     public async Task TearDownBase()
     {
-        using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await _cts.CancelAsync().WaitAsync(shutdown.Token);
+        ExceptionDispatchInfo? failure = null;
+        void RecordFailure(Exception exception)
+        {
+            if (failure is null)
+                failure = ExceptionDispatchInfo.Capture(exception);
+            else
+                TestContext.Error.WriteLine(exception);
+        }
 
-        foreach (var svc in Provider.GetServices<IHostedService>())
-            await svc.StopAsync(shutdown.Token).WaitAsync(shutdown.Token);
+        using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            await _cts.CancelAsync().WaitAsync(shutdown.Token);
+            foreach (var svc in Provider.GetServices<IHostedService>())
+                await svc.StopAsync(shutdown.Token).WaitAsync(shutdown.Token);
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
 
         _cts.Dispose();
-        await Provider.DisposeAsync();
-        if (IsolateEntities)
+
+        try
         {
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var admin = CreateAdminClient();
-            await foreach (var topic in admin.GetTopicsAsync(cleanup.Token))
-                if (topic.Name.StartsWith(EntityPrefix, StringComparison.Ordinal))
-                    await admin.DeleteTopicAsync(topic.Name, cleanup.Token);
-            await foreach (var queue in admin.GetQueuesAsync(cleanup.Token))
-                if (queue.Name.StartsWith(EntityPrefix, StringComparison.Ordinal))
-                    await admin.DeleteQueueAsync(queue.Name, cleanup.Token);
+            await Provider.DisposeAsync();
         }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
+
+        try
+        {
+            if (IsolateEntities)
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var admin = CreateAdminClient();
+                await foreach (var topic in admin.GetTopicsAsync(cleanup.Token))
+                    if (topic.Name.StartsWith(EntityPrefix, StringComparison.Ordinal))
+                        await admin.DeleteTopicAsync(topic.Name, cleanup.Token);
+                await foreach (var queue in admin.GetQueuesAsync(cleanup.Token))
+                    if (queue.Name.StartsWith(EntityPrefix, StringComparison.Ordinal))
+                        await admin.DeleteQueueAsync(queue.Name, cleanup.Token);
+            }
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
+
+        failure?.Throw();
     }
 }

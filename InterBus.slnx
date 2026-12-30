@@ -25,6 +25,7 @@
     <Project Path="src/InterBus.S3/InterBus.S3.csproj" />
     <Project Path="src/InterBus.Stateless/InterBus.Stateless.csproj" />
     <Project Path="src/InterBus.TickerQ/InterBus.TickerQ.csproj" />
+    <Project Path="src/InterBus.TickerQ.OpenSource/InterBus.TickerQ.OpenSource.csproj" />
   </Folder>
   <Folder Name="/src/transports/">
     <Project Path="src/InterBus.AmazonSqs/InterBus.AmazonSqs.csproj" />
@@ -46,6 +47,7 @@
     <Project Path="tests/InterBus.S3.Tests/InterBus.S3.Tests.csproj" />
     <Project Path="tests/InterBus.Stateless.Tests/InterBus.Stateless.Tests.csproj" />
     <Project Path="tests/InterBus.TickerQ.Tests/InterBus.TickerQ.Tests.csproj" />
+    <Project Path="tests/InterBus.TickerQ.OpenSource.Tests/InterBus.TickerQ.OpenSource.Tests.csproj" />
   </Folder>
   <Folder Name="/tests/transports/">
     <Project Path="tests/InterBus.AmazonSqs.Tests/InterBus.AmazonSqs.Tests.csproj" />

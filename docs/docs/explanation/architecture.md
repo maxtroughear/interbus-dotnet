@@ -71,7 +71,7 @@ Read [How message pumps work](./message-pumps.md) for the shared runtime, transp
 - **DynamoDB (`InterBus.DynamoDB`)**
   - Saga repository via `UseDynamoDbRepository<TSaga, TState>(...)`
 - **Scheduling providers**
-  - TickerQ via `AddTickerQScheduler()`
+  - [TickerQ](../reference/tickerq.md) via `AddTickerQScheduler()`
   - Azure Service Bus via `AddAzureServiceBusScheduler()`
   - Hangfire via `AddHangfireScheduler()`
   - Amazon EventBridge scheduler via `AddEventBridgeScheduler(...)`

@@ -32,7 +32,7 @@ At runtime, applications publish or send messages through `IPublisher`; transpor
 
 - EF Core integration (`InterBus.EntityFrameworkCore`) for outbox and saga persistence
 - DynamoDB saga persistence (`InterBus.DynamoDB`)
-- TickerQ scheduler provider (`InterBus.TickerQ`)
+- [TickerQ scheduler providers](docs/docs/reference/tickerq.md) (`InterBus.TickerQ` and `InterBus.TickerQ.OpenSource`)
 - Hangfire scheduler provider (`InterBus.Hangfire`)
 - Source generator support (`InterBus.SourceGenerator`) for compile-time registration and reflection-free message dispatch
 

@@ -4,37 +4,18 @@ using TickerQ.DependencyInjection;
 
 namespace InterBus.TickerQ.Extensions;
 
-/// <summary>Extension methods for configuring the TickerQ scheduler on an <see cref="InterBusBuilder"/>.</summary>
+/// <summary>Extension methods for configuring the TickerQ scheduler on a <see cref="SchedulerBuilder"/>.</summary>
 public static class TickerQSchedulerBuilderExtensions
 {
-    /// <param name="builder">The InterBus builder.</param>
+    /// <param name="builder">The InterBus scheduling builder.</param>
     extension(SchedulerBuilder builder)
     {
         /// <summary>
-        /// Register the TickerQ scheduler integration for InterBus.
-        /// <para>
-        /// This method registers only the TickerQ-specific scheduling infrastructure:
-        /// <list type="bullet">
-        ///   <item><description>
-        ///     Registers the InterBus delivery function (<c>interbus-deliver</c>) and its request
-        ///     type with <c>TickerFunctionProvider</c>.
-        ///   </description></item>
-        ///   <item><description>
-        ///     Registers <see cref="TickerQDeliverFunction"/> in the service collection for DI
-        ///     constructor injection.
-        ///   </description></item>
-        ///   <item><description>
-        ///     Registers <see cref="TickerQMessageScheduler"/> as the
-        ///     <see cref="IMessageSchedulingProvider"/>.
-        ///   </description></item>
-        /// </list>
-        /// </para>
-        /// <para>
-        /// <strong>Note:</strong> Call <c>bus.AddScheduling()</c> from the core InterBus library
-        /// before calling this method to register the <see cref="IScheduler"/> infrastructure.
-        /// TickerQ itself (<c>AddTickerQ</c>) must also be registered separately in application startup code.
-        /// </para>
+        /// Registers the TickerQ scheduling provider and maps the <c>TickerQDeliverFunction</c> handler.
+        /// Call during service registration for the application host. The host configures and starts
+        /// TickerQ separately and owns its storage configuration and lifetime.
         /// </summary>
+        /// <returns>The scheduling builder for further configuration.</returns>
         public SchedulerBuilder AddTickerQScheduler()
         {
             builder.Services.MapTicker<TickerQDeliverFunction, ScheduledDeliveryRequest>();

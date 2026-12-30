@@ -60,6 +60,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
     [TearDown]
     public async Task TearDown()
     {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         foreach (var (scheduleId, groupName) in _createdSchedules)
         {
             try
@@ -68,7 +69,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
                 {
                     Name = scheduleId,
                     GroupName = groupName,
-                });
+                }, cleanup.Token);
             }
             catch
             {
@@ -81,7 +82,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
             try
             {
                 await SchedulerClient.DeleteScheduleGroupAsync(
-                    new DeleteScheduleGroupRequest { Name = groupName });
+                    new DeleteScheduleGroupRequest { Name = groupName }, cleanup.Token);
             }
             catch
             {
@@ -182,7 +183,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
     [Test]
     public async Task ScheduleAsync_UsesCustomScheduleGroupName()
     {
-        const string groupName = "my-custom-group";
+        var groupName = $"{QueuePrefix}my-custom-group";
         var ct = TestContext.CurrentContext.CancellationToken;
         var queue = RoutingConventions.QueueUri(SqsTransport.QueueScheme, "test");
         await _topologyBuilder.EnsureQueueAsync(queue, ct);
@@ -216,6 +217,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
         var scheduleId = await provider.ScheduleAsync(
             queue,
             [], new MessageHeaders(), DateTimeOffset.UtcNow.AddHours(1), ct);
+        _createdSchedules.Add((scheduleId, "default"));
 
         await provider.CancelAsync(scheduleId, ct);
 
@@ -227,7 +229,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
     [Test]
     public async Task CancelAsync_WithCustomGroupName_DeletesFromCorrectGroup()
     {
-        const string groupName = "my-group";
+        var groupName = $"{QueuePrefix}my-group";
         var ct = TestContext.CurrentContext.CancellationToken;
         var queue = RoutingConventions.QueueUri(SqsTransport.QueueScheme, "test");
         await _topologyBuilder.EnsureQueueAsync(queue, ct);
@@ -239,6 +241,7 @@ public sealed class EventBridgeSchedulerTests() : LocalstackTestFixtureBase(_ =>
         var scheduleId = await provider.ScheduleAsync(
             queue,
             [], new MessageHeaders(), DateTimeOffset.UtcNow.AddHours(1), ct);
+        _createdSchedules.Add((scheduleId, groupName));
 
         await provider.CancelAsync(scheduleId, ct);
 

@@ -130,7 +130,7 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
-          role-to-assume: arn:aws:iam::404304993722:role/InterBus-GitHub-Actions
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Restore
@@ -147,7 +147,7 @@ jobs:
           --no-build --configuration Release --verbosity normal
         env:
           INTERBUS_USE_REAL_AWS: 'true'
-          INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN: 'arn:aws:iam::404304993722:role/InterBusSchedulerRole'
+          INTERBUS_EVENTBRIDGE_TARGET_ROLE_ARN: ${{ secrets.AWS_SCHEDULER_ROLE_ARN }}
 
       - name: Test DynamoDB
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -291,6 +291,40 @@ jobs:
         run: >
           dotnet test tests/InterBus.AzureServiceBus.Tests/InterBus.AzureServiceBus.Tests.csproj
           --no-build --configuration Release --verbosity normal --max-parallel-test-modules 1
+
+  test-azure-service-bus-azure:
+    name: Test - Azure Service Bus (Azure)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - *setup-dotnet-tests
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Restore
+        run: dotnet restore InterBus.slnx
+
+      - name: Build
+        run: dotnet build InterBus.slnx --no-restore --configuration Release
+
+      - name: Test
+        run: >
+          dotnet test tests/InterBus.AzureServiceBus.Tests/InterBus.AzureServiceBus.Tests.csproj
+          --no-build --configuration Release --verbosity normal --max-parallel-test-modules 1
+        env:
+          INTERBUS_USE_REAL_AZURE: 'true'
+          INTERBUS_AZURE_SERVICEBUS_NAMESPACE: ${{ secrets.AZURE_SERVICEBUS_NAMESPACE }}
 
   aot-publish:
     name: Native AOT Publish and Run

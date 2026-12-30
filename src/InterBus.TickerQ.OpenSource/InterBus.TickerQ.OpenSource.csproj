@@ -3,10 +3,8 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
-        <DefineConstants>$(DefineConstants);TICKERQ_OPEN_SOURCE</DefineConstants>
     </PropertyGroup>
     <ItemGroup>
-        <Compile Include="..\InterBus.TickerQ.Shared\**\*.cs" LinkBase="Shared"/>
         <ProjectReference Include="..\InterBus\InterBus.csproj"/>
     </ItemGroup>
     <ItemGroup>

@@ -2,11 +2,7 @@ using InterBus.Sending;
 using TickerQ.Utilities.Base;
 using TickerQ.Utilities.Interfaces;
 
-#if TICKERQ_OPEN_SOURCE
-namespace InterBus.TickerQ.OpenSource;
-#else
 namespace InterBus.TickerQ;
-#endif
 
 /// <summary>
 /// TickerQ function handler for all scheduled InterBus messages (both topic fan-out and

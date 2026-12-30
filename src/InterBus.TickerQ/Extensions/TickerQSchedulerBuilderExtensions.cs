@@ -2,11 +2,7 @@ using InterBus.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
 using TickerQ.DependencyInjection;
 
-#if TICKERQ_OPEN_SOURCE
-namespace InterBus.TickerQ.OpenSource.Extensions;
-#else
 namespace InterBus.TickerQ.Extensions;
-#endif
 
 /// <summary>Extension methods for configuring the TickerQ scheduler on a <see cref="SchedulerBuilder"/>.</summary>
 public static class TickerQSchedulerBuilderExtensions

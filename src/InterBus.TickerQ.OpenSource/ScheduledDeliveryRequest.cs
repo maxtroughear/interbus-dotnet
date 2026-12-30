@@ -1,8 +1,4 @@
-#if TICKERQ_OPEN_SOURCE
 namespace InterBus.TickerQ.OpenSource;
-#else
-namespace InterBus.TickerQ;
-#endif
 
 /// <summary>
 /// Serializable payload stored in TickerQ's <c>TimeTickerEntity.Request</c> field for each

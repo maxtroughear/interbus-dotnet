@@ -15,11 +15,9 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 25
-    ignore:
-      # Review package constraints when updating either TickerQ line.
-      - dependency-name: "TickerQ"
-      - dependency-name: "TickerQ.Utilities"
-      - dependency-name: "TickerQ.Caching.StackExchangeRedis"
+    exclude-paths:
+      - "src/InterBus.TickerQ.OpenSource/InterBus.TickerQ.OpenSource.csproj"
+      - "tests/InterBus.TickerQ.OpenSource.Tests/InterBus.TickerQ.OpenSource.Tests.csproj"
     groups:
       dotnet:
         patterns:

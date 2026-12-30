@@ -1,14 +1,23 @@
+using InterBus.Resilience;
 using InterBus.Consuming;
 
 namespace InterBus.MessagePumps;
 
 /// <summary>Supervises initialization, intake, graceful drain and disposal for one consumer.</summary>
-public sealed class PumpLifetime(ConsumerDescriptor consumer, IConsumerSource source, DeliveryProcessor processor, TimeProvider? timeProvider = null)
+public sealed class PumpLifetime(ConsumerDescriptor consumer, IConsumerSource source, DeliveryProcessor processor, TimeProvider timeProvider)
     : IAsyncDisposable
 {
-    private ConsumerRuntime? _runtime;
-    /// <summary>Current intake policies, separate from lifecycle state.</summary>
-    public IReadOnlyList<InterBus.Resilience.PumpCircuitSnapshot> Circuits => _runtime?.CircuitSnapshots ?? [];
+    /// <summary>Creates a pump lifetime using the system clock.</summary>
+    public PumpLifetime(ConsumerDescriptor consumer, IConsumerSource source, DeliveryProcessor processor)
+        : this(consumer, source, processor, TimeProvider.System) { }
+
+    private readonly IntakePause _pollingPause = new();
+    private readonly PumpCircuitBreaker? _breaker = consumer.PumpCircuitBreaker is { } options
+        ? new(options, timeProvider) : null;
+
+    /// <summary>Whether the consumption circuit is open and requesting an intake pause.</summary>
+    public bool IsCircuitOpen => _breaker?.IsOpen == true;
+
     private readonly CallbackIntake? _callback = source is ICallbackSource callback ? new CallbackIntake(callback) : null;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _intake = new();
@@ -62,8 +71,6 @@ public sealed class PumpLifetime(ConsumerDescriptor consumer, IConsumerSource so
                 _ = checked(Consumer.ConcurrencyCount + settings.PrefetchCount);
             }
             Consumer.PumpCircuitBreaker?.Validate();
-            if (Consumer.PumpCircuitBreaker is not null && source is ICallbackSource && source is not IProbeControlledCallbackSource)
-                throw new InvalidOperationException("UsePumpCircuitBreaker requires a callback source with bounded probe support");
             await source.InitializeAsync(initialization.Token);
             initialization.Token.ThrowIfCancellationRequested();
             runtimeStarted = true;
@@ -108,17 +115,40 @@ public sealed class PumpLifetime(ConsumerDescriptor consumer, IConsumerSource so
         }
     }
 
-    /// <summary>Suspends SDK intake while retaining the lifetime and accepted processing.</summary>
-    public Task PauseAsync(CancellationToken operationToken = default) =>
-        _callback?.PauseAsync(operationToken) ?? throw new InvalidOperationException("Source does not use callbacks");
+    /// <summary>Pauses new intake. Work already accepted can finish.</summary>
+    public Task PauseAsync(CancellationToken operationToken = default) => SetPausedAsync(PauseReason.Manual, true, operationToken);
 
-    /// <summary>Releases a manual pause. An open circuit continues to control intake.</summary>
-    public Task ResumeAsync(CancellationToken operationToken = default)
+    /// <summary>Releases an operator pause. Other pause reasons continue to hold intake.</summary>
+    public Task ResumeAsync(CancellationToken operationToken = default) => SetPausedAsync(PauseReason.Manual, false, operationToken);
+
+    private Task SetPausedAsync(PauseReason reason, bool paused, CancellationToken token)
     {
         lock (_gate)
         {
-            if (_stopping) throw new InvalidOperationException("Consumer is stopping");
-            return _callback?.ResumeAsync(operationToken) ?? throw new InvalidOperationException("Source does not use callbacks");
+            token.ThrowIfCancellationRequested();
+            if (_stopping || Failure is not null)
+            {
+                if (reason == PauseReason.Circuit) return Task.CompletedTask;
+                throw new InvalidOperationException("Consumer is stopping");
+            }
+            if (_callback is not null) return _callback.SetPausedAsync(reason, paused, token);
+            _pollingPause.Set(reason, paused);
+            return Task.CompletedTask;
+        }
+    }
+
+    private async Task RunBreakerAsync(PumpCircuitBreaker breaker, CancellationToken token)
+    {
+        try
+        {
+            if (_callback is not null) await _callback.Started.WaitAsync(token);
+            await breaker.RunAsync(paused => SetPausedAsync(PauseReason.Circuit, paused, token), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            ReportFailure(error);
+            throw;
         }
     }
 
@@ -127,14 +157,28 @@ public sealed class PumpLifetime(ConsumerDescriptor consumer, IConsumerSource so
         Exception? failure = null;
         try
         {
-            var runtime = _runtime = new ConsumerRuntime(Consumer, processor, ReportFailure, timeProvider);
-            await (source switch
+            var runtime = new ConsumerRuntime(Consumer, processor, ReportFailure)
             {
-                IBufferedPollingSource buffered => runtime.RunAsync(buffered, _intake.Token, _processing.Token),
-                IScopedPollingSource scoped => runtime.RunAsync(scoped, _intake.Token, _processing.Token),
-                ICallbackSource callback => runtime.RunAsync(_callback!, _intake.Token, _processing.Token),
-                _ => throw new InvalidOperationException("Source must implement buffered or managed execution")
-            });
+                Pause = _callback is null ? _pollingPause : null,
+                ObserveDispatch = _breaker is { } breaker ? breaker.Observe : null
+            };
+            using var circuitStop = CancellationTokenSource.CreateLinkedTokenSource(_intake.Token);
+            var circuit = _breaker is null ? Task.CompletedTask : RunBreakerAsync(_breaker, circuitStop.Token);
+            try
+            {
+                await (source switch
+                {
+                    IBufferedPollingSource buffered => runtime.RunAsync(buffered, _intake.Token, _processing.Token),
+                    IScopedPollingSource scoped => runtime.RunAsync(scoped, _intake.Token, _processing.Token),
+                    ICallbackSource => runtime.RunAsync(_callback!, _intake.Token, _processing.Token),
+                    _ => throw new InvalidOperationException("Source must implement buffered or managed execution")
+                });
+            }
+            finally
+            {
+                await circuitStop.CancelAsync();
+                await circuit;
+            }
             if (!_intake.IsCancellationRequested)
                 throw new InvalidOperationException("Consumer source completed unexpectedly");
         }

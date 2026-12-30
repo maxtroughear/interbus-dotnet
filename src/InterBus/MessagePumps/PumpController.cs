@@ -3,8 +3,12 @@ using InterBus.Consuming;
 namespace InterBus.MessagePumps;
 
 /// <summary>Owns one supervised runtime per consumer and exposes diagnostic snapshots.</summary>
-public sealed class PumpController(IConsumerSourceFactory factory, DeliveryProcessor processor, TimeProvider? timeProvider = null)
+public sealed class PumpController(IConsumerSourceFactory factory, DeliveryProcessor processor, TimeProvider timeProvider)
 {
+    /// <summary>Creates a controller using the system clock.</summary>
+    public PumpController(IConsumerSourceFactory factory, DeliveryProcessor processor)
+        : this(factory, processor, TimeProvider.System) { }
+
     private readonly List<PumpLifetime> _pumps = [];
     /// <summary>A snapshot retaining terminal states and failures for diagnostics.</summary>
     public IReadOnlyList<PumpLifetime> Pumps { get { lock (_pumps) return _pumps.ToArray(); } }

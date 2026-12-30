@@ -19,7 +19,7 @@ public static class CircuitBreakerInterBusBuilderExtensions
         Action<CircuitBreakerOptions>? configure = null)
     {
         if (builder.Descriptor.PumpCircuitBreaker is not null)
-            throw new InvalidOperationException("UseCircuitBreakerMiddleware cannot be combined with UsePumpCircuitBreaker: dispatch-only admission can reject accepted drain work and recovery probes");
+            throw new InvalidOperationException("UseCircuitBreakerMiddleware cannot be combined with UsePumpCircuitBreaker: dispatch-only admission can reject already accepted work");
         var options = new CircuitBreakerOptions();
         configure?.Invoke(options);
         options.Validate();

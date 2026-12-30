@@ -65,13 +65,12 @@ internal sealed class RabbitMqConnectionProvider : IAsyncDisposable
     /// Creates a new dedicated connection for the message pump (consume side).
     /// The caller owns the connection and is responsible for disposing it.
     /// </summary>
-    public Task<IConnection> CreateConsumeConnectionAsync(CancellationToken cancellationToken, bool recoverTopology = true) =>
-        CreateConnectionAsync(cancellationToken, recoverTopology);
+    public Task<IConnection> CreateConsumeConnectionAsync(CancellationToken cancellationToken) =>
+        CreateConnectionAsync(cancellationToken);
 
-    private async Task<IConnection> CreateConnectionAsync(CancellationToken cancellationToken, bool recoverTopology = true)
+    private async Task<IConnection> CreateConnectionAsync(CancellationToken cancellationToken)
     {
         var factory = BuildFactory();
-        factory.TopologyRecoveryEnabled = recoverTopology;
         return await factory.CreateConnectionAsync(cancellationToken);
     }
 

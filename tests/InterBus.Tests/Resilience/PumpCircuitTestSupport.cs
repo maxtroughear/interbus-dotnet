@@ -33,9 +33,8 @@ public sealed partial class PumpCircuitTests
         private readonly List<TaskCompletionSource> _gates = [];
         public ManualClock Clock { get; } = new();
         public PumpLifetime Lifetime => _controller.Pumps.Single();
-        public bool ExpectFailure;
         public PumpTest(IConsumerSource source, Func<DispatchContext, CancellationToken, Task>? dispatch = null,
-            Action<PumpCircuitBreakerOptions>? configure = null, int concurrency = 1, int pumps = 1)
+            Action<PumpCircuitBreakerOptions>? configure = null, bool recoverInMiddleware = false)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -43,37 +42,31 @@ public sealed partial class PumpCircuitTests
             services.AddSingleton<IConsumerSourceFactory>(new Factory(source));
             services.AddInterBus(bus => bus.RegisterConsumer<TestConsumer>(consumer =>
             {
-                consumer.WithConcurrency(concurrency).WithPumpCount(pumps).UsePumpCircuitBreaker(options =>
+                consumer.UsePumpCircuitBreaker(options =>
                 {
-                    options.Dependency(policy =>
-                    {
-                        policy.MinimumThroughput = 1;
-                        policy.BreakDuration = TimeSpan.FromSeconds(5);
-                    });
-                    options.ReopenJitter = TimeSpan.Zero;
-                    options.ProbeTimeout = TimeSpan.FromSeconds(10);
+                    options.MinimumThroughput = 1;
+                    options.BreakDuration = TimeSpan.FromSeconds(5);
                     configure?.Invoke(options);
                 });
+                if (recoverInMiddleware) consumer.UseDispatchMiddleware<RecoveringMiddleware>();
                 consumer.Dispatch((context, _, _, token) => dispatch?.Invoke(context, token) ?? Task.CompletedTask);
             }));
             _provider = services.BuildServiceProvider();
             _descriptor = _provider.GetRequiredService<InterBusOptions>().Consumers.Single();
             _controller = _provider.GetRequiredService<PumpController>();
         }
-        public async Task AdvanceToProbeAsync()
+        public async Task AdvanceBreakAsync()
         {
             await UntilAsync(() => Clock.TimerCount > 0);
             Clock.Advance(TimeSpan.FromSeconds(5));
         }
         public Task StartAsync() => _controller.CreatePumpAsync(_descriptor, Token);
-        public void Track(params TaskCompletionSource[] gates) => _gates.AddRange(gates);
         public TaskCompletionSource Gate() { var gate = Signal(); _gates.Add(gate); return gate; }
         public async ValueTask DisposeAsync()
         {
             foreach (var gate in _gates) gate.TrySetResult();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             try { await _controller.StopAsync(deadline.Token); }
-            catch when (ExpectFailure && Lifetime.Failure is not null) { }
             finally { await _provider.DisposeAsync(); }
         }
     }
@@ -83,13 +76,9 @@ public sealed partial class PumpCircuitTests
         public ReadOnlyMemory<byte> Payload => new byte[] { (byte)id };
         public MessageHeaders Headers { get; } = new();
         public Exception? DecodeError { get; init; }
-        public bool Accept = true;
         public bool ThrowSettlement;
-        public bool ThrowCleanup;
         public Task SettlementGate = Task.CompletedTask;
-        public Task CleanupGate = Task.CompletedTask;
         public TaskCompletionSource Settling = Signal();
-        public TaskCompletionSource Cleaning = Signal();
         public bool Disposed;
         public int Settlements;
         public DispatchResult? Result;
@@ -100,14 +89,12 @@ public sealed partial class PumpCircuitTests
             Settling.TrySetResult();
             await SettlementGate.WaitAsync(token);
             if (ThrowSettlement) throw new IOException("settlement failed");
-            return Accept;
+            return true;
         }
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            Cleaning.TrySetResult();
-            await CleanupGate;
             Disposed = true;
-            if (ThrowCleanup) throw new IOException("cleanup failed");
+            return ValueTask.CompletedTask;
         }
     }
 
@@ -116,7 +103,6 @@ public sealed partial class PumpCircuitTests
         private readonly ConcurrentQueue<Delivery> _messages = new(deliveries);
         private TaskCompletionSource _changed = Signal();
         public int Calls;
-        public int LastCapacity;
         public int PrefetchCount => 8;
         public int MaxBatchSize => 10;
         public void Enqueue(params Delivery[] messages)
@@ -128,7 +114,6 @@ public sealed partial class PumpCircuitTests
         public Task<PollResult> ReceiveOnceAsync(ReceiveBatch batch, CancellationToken token)
         {
             Interlocked.Increment(ref Calls);
-            LastCapacity = batch.Capacity;
             var waiting = _changed.Task;
             var count = 0;
             while (count < batch.Capacity && _messages.TryDequeue(out var delivery)) { batch.Transfer(delivery); count++; }
@@ -137,65 +122,44 @@ public sealed partial class PumpCircuitTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class CallbackSource : IProbeControlledCallbackSource, IPollingFailureClassifier
+    private sealed class CallbackSource : ICallbackSource
     {
         public DeliveryHandler? Handler;
         public Task Active = Task.CompletedTask;
         public TaskCompletionSource Pausing = Signal();
-        public int Probes;
         public int Resumes;
-        private bool _paused;
-        public Delivery Probe = new(2);
-        public Exception? NextProbeError;
-        public bool IsRecoverable(Exception error) => error is IOException;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
         public Task StartAsync(DeliveryHandler handler, CancellationToken processing, CancellationToken operation)
         { Handler = handler; return Task.CompletedTask; }
-        public async Task PauseAsync(CancellationToken token) { _paused = true; Pausing.TrySetResult(); await Active.WaitAsync(token); }
-        public Task ResumeAsync(CancellationToken token) { _paused = false; Resumes++; return Task.CompletedTask; }
-        public async Task<PollResult> ReceiveProbeAsync(CancellationToken processing, CancellationToken operation)
+        public async Task PauseAsync(CancellationToken token)
         {
-            Assert.True(_paused);
-            Interlocked.Increment(ref Probes);
-            if (Interlocked.Exchange(ref NextProbeError, null) is { } error) throw error;
-            await Handler!(Probe, processing);
-            return new PollResult(true);
+            Pausing.TrySetResult();
+            await Active.WaitAsync(token);
         }
+        public Task ResumeAsync(CancellationToken token) { Interlocked.Increment(ref Resumes); return Task.CompletedTask; }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class ScopedSource(Func<int, Delivery> delivery, Func<int, Task>? scope = null) : IScopedPollingSource
+    private sealed class ScopedSource : IScopedPollingSource
     {
-        public int Iterations;
+        private readonly ConcurrentQueue<Delivery> _messages = new();
+        private readonly SemaphoreSlim _available = new(0);
+        public int Calls;
+        public void Enqueue(Delivery delivery)
+        {
+            _messages.Enqueue(delivery);
+            _available.Release();
+        }
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
         public async Task<PollResult> ProcessOnceAsync(DeliveryHandler handler, CancellationToken intake, CancellationToken processing)
         {
-            var index = Interlocked.Increment(ref Iterations);
-            if (index > 2) return new PollResult(false, async ct => await Task.Delay(Timeout.Infinite, ct));
-            await handler(delivery(index), processing);
-            if (scope is not null) await scope(index);
+            Interlocked.Increment(ref Calls);
+            await _available.WaitAsync(intake);
+            if (!_messages.TryDequeue(out var delivery)) throw new InvalidOperationException("Missing queued delivery");
+            await handler(delivery, processing);
             return new PollResult(true);
         }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-
-    private sealed class RetrySource : IBufferedPollingSource, IPollingRetryPolicy, IPollingFailureClassifier
-    {
-        public int Calls;
-        public int Decisions;
-        public bool Exhausted;
-        public int PrefetchCount => 0;
-        public int MaxBatchSize => 1;
-        public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
-        public Task<PollResult> ReceiveOnceAsync(ReceiveBatch batch, CancellationToken token)
-        {
-            if (Interlocked.Increment(ref Calls) == 1) throw new IOException("offline");
-            return Task.FromResult(new PollResult(false, async ct => await Task.Delay(Timeout.Infinite, ct)));
-        }
-        public bool IsRecoverable(Exception error) => error is IOException;
-        public TimeSpan? GetRetryDelay(Exception error, int attempt)
-        { Interlocked.Increment(ref Decisions); return Exhausted ? null : TimeSpan.FromSeconds(2); }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() { _available.Dispose(); return ValueTask.CompletedTask; }
     }
 
     private sealed class ManualClock : TimeProvider
@@ -204,6 +168,8 @@ public sealed partial class PumpCircuitTests
         private DateTimeOffset _now = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
         private readonly List<Timer> _timers = [];
         public int TimerCount { get { lock (_gate) return _timers.Count; } }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() { lock (_gate) return _now.Ticks; }
         public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {

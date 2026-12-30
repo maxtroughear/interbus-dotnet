@@ -11,18 +11,12 @@ namespace InterBus.RabbitMQ;
 
 internal sealed class RabbitMqMessagePump(
     ConsumerDescriptor descriptor, RabbitMqConnectionProvider connectionProvider,
-    RabbitMqTransportOptions options, ILogger<RabbitMqMessagePump> logger) : IProbeControlledCallbackSource, IPollingFailureClassifier, IAcquisitionHealthSource
+    RabbitMqTransportOptions options, ILogger<RabbitMqMessagePump> logger) : ICallbackSource
 {
-    public event Action<Exception>? AcquisitionFailed;
     private readonly ConsumerDescriptor _descriptor = descriptor;
     private IConnection? _connection;
     private IChannel? _channel;
     private int _generation;
-    private bool CircuitEnabled => _descriptor.PumpCircuitBreaker is not null;
-    private readonly SemaphoreSlim _subscriptionGate = new(1);
-    private bool _subscribeOnRecovery;
-    private string? _subscriptionTag;
-    private int _subscriptionGeneration;
     private readonly SemaphoreSlim _dispatchGate = new(descriptor.ConcurrencyCount);
     private readonly TaskCompletionSource<Exception> _failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Task<Exception> Failure => _failure.Task;
@@ -45,13 +39,7 @@ internal sealed class RabbitMqMessagePump(
         if (_descriptor.ConcurrencyCount > ushort.MaxValue) throw new InvalidOperationException("RabbitMQ concurrency exceeds 65535");
         _connection = await ConnectWithRetryAsync(cancellationToken);
         _connection.ConnectionShutdownAsync += (_, _) =>
-        {
-            Interlocked.Increment(ref _generation);
-            if (CircuitEnabled) _unregistered.TrySetResult();
-            AcquisitionFailed?.Invoke(new IOException("RabbitMQ consumer connection closed"));
-            return Task.CompletedTask;
-        };
-        if (CircuitEnabled) _connection.RecoverySucceededAsync += RecoverSubscriptionAsync;
+        { Interlocked.Increment(ref _generation); return Task.CompletedTask; };
         var concurrency = (ushort)_descriptor.ConcurrencyCount;
         _channel = await _connection.CreateChannelAsync(new CreateChannelOptions(
             publisherConfirmationsEnabled: false, publisherConfirmationTrackingEnabled: false,
@@ -67,7 +55,6 @@ internal sealed class RabbitMqMessagePump(
 
     public async Task StartAsync(DeliveryHandler process, CancellationToken processingToken, CancellationToken operationToken)
     {
-        _process = process;
         var channel = _channel!;
         var consumer = _consumer = new AsyncEventingBasicConsumer(channel);
         consumer.UnregisteredAsync += (_, _) => { _unregistered.TrySetResult(); return Task.CompletedTask; };
@@ -97,19 +84,6 @@ internal sealed class RabbitMqMessagePump(
         _ready.TrySetResult();
     }
 
-    private DeliveryHandler? _process;
-    public bool IsRecoverable(Exception error) => IsConnectionRelated(error) || error is AlreadyClosedException;
-
-    public async Task<PollResult> ReceiveProbeAsync(CancellationToken processingToken, CancellationToken operationToken)
-    {
-        var result = await _channel!.BasicGetAsync(_descriptor.QueueName, false, operationToken);
-        if (result is null) return new PollResult(false);
-        var args = new BasicDeliverEventArgs("", result.DeliveryTag, result.Redelivered, result.Exchange,
-            result.RoutingKey, result.BasicProperties, result.Body, processingToken);
-        await _process!(new RabbitDelivery(this, args), processingToken);
-        return new PollResult(true);
-    }
-
     private AsyncEventingBasicConsumer? _consumer;
     private TaskCompletionSource _unregistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -121,33 +95,8 @@ internal sealed class RabbitMqMessagePump(
 
     private async Task SubscribeAsync(CancellationToken operationToken)
     {
-        await _subscriptionGate.WaitAsync(operationToken);
-        try
-        {
-            await SubscribeUnderGateAsync(operationToken);
-            _subscribeOnRecovery = true;
-        }
-        finally { _subscriptionGate.Release(); }
-    }
-
-    private async Task SubscribeUnderGateAsync(CancellationToken token)
-    {
         _unregistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _subscriptionGeneration = Volatile.Read(ref _generation);
-        _subscriptionTag = await _channel!.BasicConsumeAsync(_descriptor.QueueName, false, _consumer!, token);
-    }
-
-    private async Task RecoverSubscriptionAsync(object sender, AsyncEventArgs args)
-    {
-        await _subscriptionGate.WaitAsync(args.CancellationToken);
-        try
-        {
-            if (_subscribeOnRecovery && _subscriptionGeneration != Volatile.Read(ref _generation))
-                await SubscribeUnderGateAsync(args.CancellationToken);
-        }
-        catch (Exception error) when (IsRecoverable(error) && _connection is { IsOpen: false }) { }
-        catch (Exception error) { _failure.TrySetResult(error); }
-        finally { _subscriptionGate.Release(); }
+        await _channel!.BasicConsumeAsync(_descriptor.QueueName, false, _consumer!, operationToken);
     }
 
     public async Task PauseAsync(CancellationToken operationToken)
@@ -155,25 +104,10 @@ internal sealed class RabbitMqMessagePump(
         if (_consumer is null) return;
         try
         {
-            await _subscriptionGate.WaitAsync(operationToken);
-            try
-            {
-                _subscribeOnRecovery = false;
-                if (CircuitEnabled)
-                {
-                    // This connection recovers channels only, so a lost subscription cannot reappear.
-                    var generation = _subscriptionGeneration;
-                    if (_subscriptionTag is { } tag && _connection!.IsOpen && generation == Volatile.Read(ref _generation))
-                    {
-                        try { await CancelAsync([tag], operationToken); }
-                        catch (Exception error) when (IsRecoverable(error) &&
-                            (!_connection.IsOpen || generation != Volatile.Read(ref _generation))) { }
-                    }
-                    _subscriptionTag = null;
-                }
-                else await CancelAsync(_consumer.ConsumerTags.ToArray(), operationToken);
-            }
-            finally { _subscriptionGate.Release(); }
+            var tags = _consumer.ConsumerTags.ToArray();
+            foreach (var activeTag in tags)
+                await _channel!.BasicCancelAsync(activeTag, cancellationToken: operationToken);
+            if (tags.Length != 0) await _unregistered.Task.WaitAsync(operationToken);
         }
         finally
         {
@@ -181,13 +115,6 @@ internal sealed class RabbitMqMessagePump(
             lock (_gate) idle = _idle.Task;
             await idle.WaitAsync(operationToken);
         }
-    }
-
-    private async Task CancelAsync(string[] tags, CancellationToken token)
-    {
-        foreach (var tag in tags)
-            await _channel!.BasicCancelAsync(tag, cancellationToken: token);
-        if (tags.Length != 0) await _unregistered.Task.WaitAsync(token);
     }
 
     public async ValueTask DisposeAsync()
@@ -199,7 +126,7 @@ internal sealed class RabbitMqMessagePump(
         finally
         {
             try { if (_connection is not null) await _connection.DisposeAsync(); }
-            finally { _dispatchGate.Dispose(); _subscriptionGate.Dispose(); }
+            finally { _dispatchGate.Dispose(); }
         }
     }
 
@@ -244,7 +171,7 @@ internal sealed class RabbitMqMessagePump(
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                return await connectionProvider.CreateConsumeConnectionAsync(cancellationToken, recoverTopology: !CircuitEnabled);
+                return await connectionProvider.CreateConsumeConnectionAsync(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

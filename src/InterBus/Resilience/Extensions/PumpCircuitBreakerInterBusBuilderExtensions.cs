@@ -8,7 +8,7 @@ namespace InterBus;
 /// <summary>Configures consumer-wide circuit admission without rejecting accepted deliveries.</summary>
 public static class PumpCircuitBreakerInterBusBuilderExtensions
 {
-    /// <summary>Enables dependency and/or transport intake policies for this consumer.</summary>
+    /// <summary>Enables consumption-driven intake pausing for this consumer.</summary>
     /// <param name="builder">Consumer to configure.</param>
     /// <param name="configure">Optional policy settings.</param>
     /// <returns>The consumer builder.</returns>
@@ -29,6 +29,6 @@ public static class PumpCircuitBreakerInterBusBuilderExtensions
             service.IsKeyedService && service.ServiceType == typeof(IDispatchMiddleware) &&
             Equals(service.ServiceKey, descriptor.ConsumerType) &&
             service.KeyedImplementationType == typeof(CircuitBreakerDispatchMiddleware)))
-            throw new InvalidOperationException("UsePumpCircuitBreaker cannot be combined with UseCircuitBreakerMiddleware: dispatch-only admission can reject accepted drain work and recovery probes");
+            throw new InvalidOperationException("UsePumpCircuitBreaker cannot be combined with UseCircuitBreakerMiddleware: dispatch-only admission can reject already accepted work");
     }
 }

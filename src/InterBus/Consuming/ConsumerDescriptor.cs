@@ -16,7 +16,7 @@ namespace InterBus.Consuming;
 public sealed class ConsumerDescriptor(Type consumerType, Uri queue)
 {
     /// <summary>Opt-in intake circuit configuration, shared by this consumer's workers.</summary>
-    public InterBus.Resilience.PumpCircuitBreakerOptions? PumpCircuitBreaker { get; internal set; }
+    internal InterBus.Resilience.PumpCircuitBreakerOptions? PumpCircuitBreaker { get; set; }
 
     private static readonly Func<DispatchContext, ConsumePipelineExecutor, IServiceProvider, CancellationToken, Task>
         MissingDispatchDelegate = MissingDispatch;

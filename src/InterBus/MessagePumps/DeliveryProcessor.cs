@@ -7,30 +7,28 @@ namespace InterBus.MessagePumps;
 /// <summary>Runs the shared scoped dispatch pipeline and settles an owned delivery.</summary>
 public sealed class DeliveryProcessor(Dispatcher dispatcher, ILogger<DeliveryProcessor> logger)
 {
-    internal void LogCircuitDiagnostic(Exception error) => logger.LogError(error, "InterBus: pump circuit observer or predicate failed");
-
-    internal void LogCircuit(Type consumer, InterBus.Resilience.PumpCircuitSnapshot snapshot) =>
-        logger.LogInformation("InterBus: {Consumer} {Policy} circuit {State}; generation={Generation}, reason={Reason}, nextProbe={NextProbe}",
-            consumer, snapshot.Policy, snapshot.State, snapshot.Generation, snapshot.Reason, snapshot.NextProbeAt);
-
     /// <summary>Processes and disposes a delivery before returning, including on cancellation or failed settlement.</summary>
     /// <remarks>A failed settlement is never followed by another settlement attempt.</remarks>
-    public async Task ProcessAsync(ConsumerDescriptor descriptor, IDelivery delivery, CancellationToken cancellationToken)
+    public Task ProcessAsync(ConsumerDescriptor descriptor, IDelivery delivery, CancellationToken cancellationToken) =>
+        ProcessAsync(descriptor, delivery, cancellationToken, null);
+
+    internal async Task ProcessAsync(ConsumerDescriptor descriptor, IDelivery delivery, CancellationToken cancellationToken,
+        Action<DispatchResult>? observe)
     {
         await using (delivery)
         {
             DispatchResult result;
+            Exception? decodeError = null;
             try
             {
-                if (delivery.DecodeError is { } error)
-                    throw error;
+                if ((decodeError = delivery.DecodeError) is not null)
+                    throw decodeError;
                 var context = new DispatchContext(descriptor, delivery.Payload.ToArray(), delivery.Headers);
                 await dispatcher.DispatchAsync(context, cancellationToken);
                 result = context.Result;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                (delivery as CircuitDelivery)?.ObserveDispatch(DispatchResult.Success, canceled: true);
                 return;
             }
             catch (Exception error)
@@ -38,7 +36,15 @@ public sealed class DeliveryProcessor(Dispatcher dispatcher, ILogger<DeliveryPro
                 result = DispatchResult.Release(error);
             }
 
-            (delivery as CircuitDelivery)?.ObserveDispatch(result, canceled: false);
+            if (observe is not null && decodeError is null && !cancellationToken.IsCancellationRequested)
+            {
+                try { observe(result); }
+                catch (Exception error)
+                {
+                    logger.LogError(error, "InterBus: dispatch outcome observer failed for {Consumer}", descriptor.ConsumerType);
+                }
+            }
+
             try
             {
                 if (await delivery.SettleAsync(result, cancellationToken))

@@ -126,27 +126,6 @@ public class SessionAdapterTests
         try { await lifetime.DisposeAsync(); } catch (IOException) { }
     }
 
-    [TestCase(ServiceBusFailureReason.ServiceTimeout, false, false)]
-    [TestCase(ServiceBusFailureReason.ServiceCommunicationProblem, true, false)]
-    [TestCase(ServiceBusFailureReason.MessagingEntityNotFound, false, true)]
-    public async Task SessionAcceptance_ReportsOutageAndFatalHealthButIgnoresNoSession(
-        ServiceBusFailureReason reason, bool acquisitionFailed, bool fatal)
-    {
-        var processor = new SessionProcessor();
-        await using var clients = new AzureServiceBusClientProvider(new Client(processor), new Admin());
-        await using var source = Source(clients);
-        var error = new ServiceBusException("session acceptance", reason);
-        Exception? observed = null;
-        source.AcquisitionFailed += failure => observed = failure;
-        await source.InitializeAsync(default);
-        await source.StartAsync((_, _) => Task.CompletedTask, default, default);
-        await processor.ReportAsync(new ProcessErrorEventArgs(error, ServiceBusErrorSource.AcceptSession,
-            "test", "sessions", default));
-        Assert.That(observed, Is.EqualTo(acquisitionFailed ? error : null));
-        Assert.That(source.Failure.IsCompleted, Is.EqualTo(fatal));
-        if (fatal) Assert.That(await source.Failure, Is.SameAs(error));
-    }
-
     private static AzureServiceBusMessagePump Source(AzureServiceBusClientProvider clients) =>
         new(Descriptor(), clients, new AzureServiceBusTransportOptions(), NullLogger<AzureServiceBusMessagePump>.Instance);
     private static ConsumerDescriptor Descriptor()
@@ -184,7 +163,6 @@ public class SessionAdapterTests
             "Endpoint=sb://unit-test.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=dGVzdA==")) { }
         private SessionProcessor(ServiceBusClient client) : base(client, "sessions", new ServiceBusSessionProcessorOptions())
         { _mockClient = client; }
-        public Task ReportAsync(ProcessErrorEventArgs args) => OnProcessErrorAsync(args);
         public Task DeliverAsync(ProcessSessionMessageEventArgs args) => OnProcessSessionMessageAsync(args);
         public override Task StartProcessingAsync(CancellationToken cancellationToken = default)
         { Starts++; return StartFailure is null ? Task.CompletedTask : Task.FromException(StartFailure); }

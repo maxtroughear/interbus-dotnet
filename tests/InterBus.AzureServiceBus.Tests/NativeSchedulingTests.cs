@@ -1,3 +1,4 @@
+using Azure.Messaging.ServiceBus;
 using InterBus.AzureServiceBus.Extensions;
 using InterBus.Extensions;
 using InterBus.Generated;
@@ -34,7 +35,7 @@ public class NativeSchedulingTests(bool viaRequest) : ServiceBusFixture(bus =>
         var tracker = Provider.GetRequiredService<OrderPlacedTracker>();
         var audit = Provider.GetRequiredService<AuditTracker>();
         var message = new OrderPlaced(Guid.NewGuid(), "scheduled@example.com", 10m);
-        var due = DateTimeOffset.UtcNow.AddSeconds(cancel ? 15 : 5);
+        var due = DateTimeOffset.UtcNow.AddSeconds(cancel ? (topic ? 15 : 30) : 5);
         var token = TestContext.CurrentContext.CancellationToken;
         var id = topic
             ? await scheduler.SchedulePublishAsync(message, due, token)
@@ -42,7 +43,11 @@ public class NativeSchedulingTests(bool viaRequest) : ServiceBusFixture(bus =>
         Assert.That(id, Is.Not.Null);
         if (cancel)
         {
-            await scheduler.CancelAsync(id!, token);
+            if (topic)
+                await scheduler.CancelAsync(id!, token);
+            else
+                await CancelScheduledQueueMessageAsync(scheduler, id!, due, token);
+
             Assert.That(DateTimeOffset.UtcNow, Is.LessThan(due.AddSeconds(-5)),
                 "Cancellation must finish well before activation to test broker cancellation");
         }
@@ -57,8 +62,10 @@ public class NativeSchedulingTests(bool viaRequest) : ServiceBusFixture(bus =>
             var end = due.AddSeconds(3);
             while (DateTimeOffset.UtcNow < end)
             {
-                Assert.That(tracker.Messages.Any(m => m.OrderId == message.OrderId), Is.False);
-                Assert.That(audit.Messages.Any(m => m.OrderId == message.OrderId), Is.False);
+                Assert.That(tracker.Messages.Any(m => m.OrderId == message.OrderId), Is.False,
+                    "The target consumer received the canceled message");
+                Assert.That(audit.Messages.Any(m => m.OrderId == message.OrderId), Is.False,
+                    "The audit consumer received the canceled message");
                 await Task.Delay(50, token);
             }
         }
@@ -77,5 +84,45 @@ public class NativeSchedulingTests(bool viaRequest) : ServiceBusFixture(bus =>
             }
             else Assert.That(audit.Messages.Any(m => m.OrderId == message.OrderId), Is.False);
         }
+    }
+
+    private async Task CancelScheduledQueueMessageAsync(
+        IScheduler scheduler, string id, DateTimeOffset due, CancellationToken token)
+    {
+        var (queue, sequence) = AzureServiceBusScheduleId.Decode(id);
+        await using var client = CreateClient();
+        await using var receiver = client.CreateReceiver(queue);
+        using var beforeActivation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var remaining = due.AddSeconds(-5) - DateTimeOffset.UtcNow;
+        Assert.That(remaining, Is.GreaterThan(TimeSpan.Zero), "The message must still be scheduled");
+        beforeActivation.CancelAfter(remaining);
+        var cancellationToken = beforeActivation.Token;
+
+        async Task WaitForScheduledMessageAsync(bool expected)
+        {
+            try
+            {
+                while (true)
+                {
+                    var peeked = await receiver.PeekMessageAsync(sequence, cancellationToken);
+                    var found = peeked?.SequenceNumber == sequence;
+                    if (expected ? found && peeked?.State == ServiceBusMessageState.Scheduled : !found)
+                        return;
+
+                    await Task.Delay(250, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (beforeActivation.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                Assert.Fail(expected
+                    ? $"Queue {queue} never exposed scheduled message {sequence} before cancellation"
+                    : $"Queue {queue} still exposed scheduled message {sequence} after cancellation");
+            }
+        }
+
+        await WaitForScheduledMessageAsync(expected: true);
+        await scheduler.CancelAsync(id, cancellationToken);
+        // Request-based cancellation returns once the command is published.
+        await WaitForScheduledMessageAsync(expected: false);
     }
 }

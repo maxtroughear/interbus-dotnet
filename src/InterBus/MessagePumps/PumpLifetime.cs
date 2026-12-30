@@ -112,14 +112,12 @@ public sealed class PumpLifetime(ConsumerDescriptor consumer, IConsumerSource so
     public Task PauseAsync(CancellationToken operationToken = default) =>
         _callback?.PauseAsync(operationToken) ?? throw new InvalidOperationException("Source does not use callbacks");
 
-    /// <summary>Resumes SDK intake unless terminal shutdown has begun.</summary>
+    /// <summary>Releases a manual pause. An open circuit continues to control intake.</summary>
     public Task ResumeAsync(CancellationToken operationToken = default)
     {
         lock (_gate)
         {
             if (_stopping) throw new InvalidOperationException("Consumer is stopping");
-            if (Circuits.Any(policy => policy.State != "Closed"))
-                throw new InvalidOperationException("Callback intake cannot resume while a pump circuit is open");
             return _callback?.ResumeAsync(operationToken) ?? throw new InvalidOperationException("Source does not use callbacks");
         }
     }

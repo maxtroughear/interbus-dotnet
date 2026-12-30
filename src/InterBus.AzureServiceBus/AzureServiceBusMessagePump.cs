@@ -207,12 +207,15 @@ internal sealed class AzureServiceBusMessagePump(
     public event Action<Exception>? AcquisitionFailed;
     private Task ReportErrorAsync(ProcessErrorEventArgs args)
     {
-        if (args.ErrorSource == ServiceBusErrorSource.Receive)
+        if (args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession)
         {
             if (args.Exception is UnauthorizedAccessException or ServiceBusException
                 { Reason: ServiceBusFailureReason.MessagingEntityNotFound or ServiceBusFailureReason.MessagingEntityDisabled })
                 _failure.TrySetResult(args.Exception);
-            else if (IsRecoverable(args.Exception)) AcquisitionFailed?.Invoke(args.Exception);
+            else if (IsRecoverable(args.Exception) &&
+                !(args.ErrorSource == ServiceBusErrorSource.AcceptSession &&
+                    args.Exception is ServiceBusException { Reason: ServiceBusFailureReason.ServiceTimeout }))
+                AcquisitionFailed?.Invoke(args.Exception);
         }
         logger.LogError(args.Exception, "InterBus Azure Service Bus: processor error for {Consumer}; source={Source}",
             descriptor.ConsumerType, args.ErrorSource);

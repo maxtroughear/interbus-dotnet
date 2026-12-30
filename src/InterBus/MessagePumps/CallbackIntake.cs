@@ -12,6 +12,8 @@ internal sealed class CallbackIntake(ICallbackSource source) : IProbeControlledC
     private int _stopping;
     private bool _started;
     private bool _paused;
+    private bool _circuitPaused;
+    private TaskCompletionSource? _manualPause;
     internal Func<bool>? AllowResume { get; set; }
     public Task Ready => source.Ready;
     public Task<Exception> Failure
@@ -35,31 +37,56 @@ internal sealed class CallbackIntake(ICallbackSource source) : IProbeControlledC
             await source.StartAsync(process, processingToken, operationToken);
         }, operationToken, starting: true);
 
-    public Task PauseAsync(CancellationToken operationToken) =>
-        ControlAsync(async () =>
+    public Task PauseAsync(CancellationToken token) => PauseAsync(manual: true, token);
+    public Task ResumeAsync(CancellationToken token) => ResumeAsync(manual: true, token);
+    internal Task PauseForCircuitAsync(CancellationToken token) => PauseAsync(manual: false, token);
+    internal Task ResumeAfterCircuitAsync(CancellationToken token) => ResumeAsync(manual: false, token);
+
+    private Task PauseAsync(bool manual, CancellationToken token) => ControlAsync(async () =>
+    {
+        if (!_started) throw new InvalidOperationException("Callback intake has not started");
+        if (manual) _manualPause ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+        else _circuitPaused = true;
+        if (_paused) return;
+        await source.PauseAsync(token);
+        _paused = true;
+    }, token);
+
+    private Task ResumeAsync(bool manual, CancellationToken token) => ControlAsync(async () =>
+    {
+        if (!_started) throw new InvalidOperationException("Callback intake has not started");
+        if (manual)
         {
-            if (!_started) throw new InvalidOperationException("Callback intake has not started");
-            if (_paused) return;
-            await source.PauseAsync(operationToken);
-            _paused = true;
-        }, operationToken);
-    public Task ResumeAsync(CancellationToken operationToken) =>
-        ControlAsync(async () =>
-        {
-            if (!_started) throw new InvalidOperationException("Callback intake has not started");
-            if (!_paused || AllowResume?.Invoke() == false) return;
-            await source.ResumeAsync(operationToken);
-            _paused = false;
-        }, operationToken);
+            _manualPause?.TrySetResult();
+            _manualPause = null;
+        }
+        else _circuitPaused = false;
+        if (!_paused || _manualPause is not null || _circuitPaused || AllowResume?.Invoke() == false) return;
+        await source.ResumeAsync(token);
+        _paused = false;
+    }, token);
+
+    internal async Task WaitForManualResumeAsync(CancellationToken token)
+    {
+        Task? resumed;
+        await _control.WaitAsync(token);
+        try { resumed = _manualPause?.Task; }
+        finally { _control.Release(); }
+        if (resumed is not null) await resumed.WaitAsync(token);
+    }
 
     public bool IsRecoverable(Exception error) => (source as IPollingFailureClassifier)?.IsRecoverable(error) ?? false;
 
-    public async Task<PollResult> ReceiveProbeAsync(CancellationToken processingToken, CancellationToken operationToken)
+    public async Task<PollResult> ReceiveProbeAsync(CancellationToken processingToken, CancellationToken operationToken) =>
+        await TryReceiveProbeAsync(processingToken, operationToken) ?? default;
+
+    internal async Task<PollResult?> TryReceiveProbeAsync(CancellationToken processingToken, CancellationToken operationToken)
     {
         await _control.WaitAsync(operationToken);
         try
         {
             if (Volatile.Read(ref _stopping) != 0) throw new OperationCanceledException(operationToken);
+            if (_manualPause is not null) return null;
             if (!_started || !_paused) throw new InvalidOperationException("Callback probes require paused ordinary intake");
             return await ((IProbeControlledCallbackSource)source).ReceiveProbeAsync(processingToken, operationToken);
         }

@@ -80,4 +80,12 @@ public sealed class PumpCircuitConfigurationTests
         Assert.Throws<ArgumentException>(() => builder.UsePumpCircuitBreaker(o => o.DisableDependency()));
     }
 
+    [Fact]
+    public void RejectsCombinedBreakDurationAndJitterBeyondTimerLimit()
+    {
+        var builder = new ConsumerBuilder(new ConsumerDescriptor(typeof(PumpCircuitTests), new Uri("memory://test")), new ServiceCollection());
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.UsePumpCircuitBreaker(options =>
+            options.Dependency(policy => policy.BreakDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 1))));
+    }
+
 }

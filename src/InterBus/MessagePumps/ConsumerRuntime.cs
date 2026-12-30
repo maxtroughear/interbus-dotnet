@@ -160,7 +160,8 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
     {
         using var intake = CancellationTokenSource.CreateLinkedTokenSource(intakeToken);
         using var terminal = intake.Token.Register(() => _circuit?.Stop());
-        if (source is CallbackIntake controls) controls.AllowResume = () => _circuit?.Closed ?? true;
+        var controls = source as CallbackIntake;
+        if (controls is not null) controls.AllowResume = () => _circuit?.Closed ?? true;
         PumpCircuitCoordinator.Lease? grant = null;
         var healthSource = source as IAcquisitionHealthSource;
         if (_circuit is not null && healthSource is not null) healthSource.AcquisitionFailed += AcquisitionFailed;
@@ -189,10 +190,11 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
                     {
                         var changed = _circuit.WaitForChangeAsync(intake.Token);
                         if (_circuit.Closed) { await changed; continue; }
-                        await source.PauseAsync(intake.Token);
+                        await (controls?.PauseForCircuitAsync(intake.Token) ?? source.PauseAsync(intake.Token));
                         while (!_circuit.Closed)
                         {
                             await _circuit.WaitAsync(intake.Token);
+                            if (controls is not null) await controls.WaitForManualResumeAsync(intake.Token);
                             using var admission = _circuit.TryBegin(1);
                             if (admission is null) continue;
                             grant = admission;
@@ -200,9 +202,14 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
                             using var operation = CancellationTokenSource.CreateLinkedTokenSource(intake.Token, deadline.Token);
                             try
                             {
-                                var result = await ((IProbeControlledCallbackSource)source).ReceiveProbeAsync(processingToken, operation.Token);
-                                admission.ScopeCompleted();
-                                _circuit.Acquisition(admission, result.FoundWork, false);
+                                var result = controls is null
+                                    ? await ((IProbeControlledCallbackSource)source).ReceiveProbeAsync(processingToken, operation.Token)
+                                    : await controls.TryReceiveProbeAsync(processingToken, operation.Token);
+                                if (result is { } acquired)
+                                {
+                                    admission.ScopeCompleted();
+                                    _circuit.Acquisition(admission, acquired.FoundWork, false);
+                                }
                             }
                             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !intake.IsCancellationRequested)
                             { admission.Fail(); admission.Expire(); }
@@ -213,7 +220,7 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
                             }
                             finally { grant = null; }
                         }
-                        await source.ResumeAsync(intake.Token);
+                        await (controls?.ResumeAfterCircuitAsync(intake.Token) ?? source.ResumeAsync(intake.Token));
                     }
                 }
             }

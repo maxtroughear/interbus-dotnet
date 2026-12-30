@@ -108,7 +108,9 @@ After the break duration and accepted work have drained, core grants at most
 recovery requires successful dispatch, settlement, disposal and enclosing resource
 cleanup. Empty acquisitions can recover an acquisition-only transport policy but
 cannot recover the dependency policy. All enabled policies must recover before
-ordinary intake resumes.
+ordinary intake resumes. A manual callback pause also holds off recovery probes.
+Calling `PumpLifetime.ResumeAsync` clears that manual pause and leaves recovery
+admission under circuit control.
 
 `ProbeTimeout` bounds recovery operations. Expiry reopens the circuit without
 canceling accepted processing or disposing resources still in use. An adapter that

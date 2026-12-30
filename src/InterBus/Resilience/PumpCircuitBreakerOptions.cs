@@ -71,6 +71,7 @@ public sealed class PumpCircuitBreakerOptions
         foreach (var policy in new[] { DependencyPolicy, TransportPolicy }.OfType<CircuitBreakerOptions>())
         {
             CheckTimer(policy.BreakDuration, nameof(CircuitBreakerOptions.BreakDuration));
+            CheckTimer(policy.BreakDuration + ReopenJitter, nameof(ReopenJitter));
             CheckTimer(policy.SamplingDuration, nameof(CircuitBreakerOptions.SamplingDuration));
         }
         DependencyPolicy?.Validate();

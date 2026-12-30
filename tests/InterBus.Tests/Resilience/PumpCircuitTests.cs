@@ -335,6 +335,57 @@ public sealed partial class PumpCircuitTests
     }
 
     [Fact]
+    public async Task SuccessfulSample_CanReachMinimumThroughputAndOpenCircuit()
+    {
+        var first = new Delivery(1);
+        var second = new Delivery(2);
+        var source = new BufferedSource(first);
+        await using var test = new PumpTest(source, FailFirst, options => options.Dependency(policy =>
+        {
+            policy.MinimumThroughput = 2;
+            policy.FailureThreshold = 0.5;
+        }));
+        await test.StartAsync();
+        await UntilAsync(() => first.Disposed);
+        Assert.Equal("Closed", test.Lifetime.Circuits.Single().State);
+        source.Enqueue(second);
+        await UntilAsync(() => second.Disposed);
+        Assert.Equal("Open", test.Lifetime.Circuits.Single().State);
+    }
+
+    [Fact]
+    public async Task ManualPause_BlocksCircuitProbesUntilExplicitlyReleased()
+    {
+        var source = new CallbackSource();
+        var entered = Signal();
+        TaskCompletionSource? finish = null;
+        await using var test = new PumpTest(source, async (context, token) =>
+        {
+            if (context.Payload[0] == 1)
+            {
+                entered.TrySetResult();
+                await finish!.Task.WaitAsync(token);
+                await FailFirst(context, token);
+            }
+        });
+        finish = test.Gate();
+        await test.StartAsync();
+        source.Active = source.Handler!(new Delivery(1), Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        var pause = test.Lifetime.PauseAsync(Token);
+        await source.Pausing.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        finish.TrySetResult();
+        await pause;
+        await test.AdvanceToProbeAsync();
+        Assert.Equal(0, source.Probes);
+        Assert.Equal(0, source.Resumes);
+        await test.Lifetime.ResumeAsync(Token);
+        await UntilAsync(() => source.Resumes == 1);
+        Assert.Equal(1, source.Probes);
+        Assert.Equal("Closed", test.Lifetime.Circuits.Single().State);
+    }
+
+    [Fact]
     public async Task SamplingWindow_ExpiresOldFailuresBeforeEvaluatingThroughput()
     {
         var first = new Delivery(1);

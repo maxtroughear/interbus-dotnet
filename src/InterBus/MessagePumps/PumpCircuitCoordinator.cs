@@ -11,6 +11,12 @@ internal sealed class PumpCircuitCoordinator(PumpCircuitBreakerOptions options, 
         public readonly string Name = name;
         public readonly CircuitBreakerOptions Settings = settings;
         public readonly Queue<(DateTimeOffset Time, bool Failure)> Samples = new();
+        public int Failures;
+        public void ClearSamples()
+        {
+            Samples.Clear();
+            Failures = 0;
+        }
         public string State = "Closed";
         public DateTimeOffset Deadline;
         public int Successes;
@@ -135,7 +141,7 @@ internal sealed class PumpCircuitCoordinator(PumpCircuitBreakerOptions options, 
     {
         _generation++;
         foreach (var current in Policies) current.Successes = 0;
-        policy.Samples.Clear();
+        policy.ClearSamples();
         policy.Deadline = _clock.GetUtcNow() + policy.Settings.BreakDuration +
             TimeSpan.FromTicks((long)(Random.Shared.NextDouble() * _options.ReopenJitter.Ticks));
         Change(policy, "Open", reason);
@@ -149,11 +155,13 @@ internal sealed class PumpCircuitCoordinator(PumpCircuitBreakerOptions options, 
             return;
         }
         var now = _clock.GetUtcNow();
-        while (policy.Samples.TryPeek(out var sample) && now - sample.Time >= policy.Settings.SamplingDuration) policy.Samples.Dequeue();
+        while (policy.Samples.TryPeek(out var sample) && now - sample.Time >= policy.Settings.SamplingDuration)
+            if (policy.Samples.Dequeue().Failure) policy.Failures--;
         policy.Samples.Enqueue((now, failure));
-        if (failure && policy.Samples.Count >= policy.Settings.MinimumThroughput &&
-            (double)policy.Samples.Count(s => s.Failure) / policy.Samples.Count >= policy.Settings.FailureThreshold)
-            Open(policy, reason);
+        if (failure) policy.Failures++;
+        if (policy.Samples.Count >= policy.Settings.MinimumThroughput &&
+            (double)policy.Failures / policy.Samples.Count >= policy.Settings.FailureThreshold)
+            Open(policy, failure ? reason : "Sampled failure rate reached threshold");
     }
     internal void Dispatch(Lease lease, DispatchResult result, bool decodeError, bool canceled)
     {
@@ -184,7 +192,7 @@ internal sealed class PumpCircuitCoordinator(PumpCircuitBreakerOptions options, 
         if (policy is null || !lease.Policies.Contains(policy.Name) || lease.Generation != _generation || policy.State != "HalfOpen" || _terminal) return;
         if (++policy.Successes >= _options.SuccessfulProbesRequired)
         {
-            policy.Samples.Clear();
+            policy.ClearSamples();
             policy.Successes = 0;
             Change(policy, "Closed", "Recovery evidence completed");
         }

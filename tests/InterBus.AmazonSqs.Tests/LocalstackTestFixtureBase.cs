@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Amazon.SimpleNotificationService;
 using Amazon.SQS;
 using InterBus.AmazonSqs.Extensions;
@@ -9,7 +10,7 @@ using Testcontainers.LocalStack;
 
 namespace InterBus.AmazonSqs.Tests;
 
-public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configureBus)
+public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configureBus, string resourcePrefix = "")
 {
     protected readonly LocalStackContainer? Container = TestHelpers.CreateLocalStackContainer();
     protected ServiceProvider Provider;
@@ -40,8 +41,8 @@ public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configur
     public async Task SetupBase()
     {
         _runId = Guid.NewGuid().ToString("N")[..8];
-        QueuePrefix = $"q-{_runId}-";
-        TopicPrefix = $"t-{_runId}-";
+        QueuePrefix = $"q-{resourcePrefix}{_runId}-";
+        TopicPrefix = $"t-{resourcePrefix}{_runId}-";
         _cts = new CancellationTokenSource();
         
         var services = new ServiceCollection();
@@ -75,20 +76,52 @@ public abstract class LocalstackTestFixtureBase(Action<InterBusBuilder> configur
     [TearDown]
     public async Task TearDownBase()
     {
-        await _cts.CancelAsync();
+        ExceptionDispatchInfo? failure = null;
+        void RecordFailure(Exception exception)
+        {
+            if (failure is null)
+                failure = ExceptionDispatchInfo.Capture(exception);
+            else
+                TestContext.Error.WriteLine(exception);
+        }
 
-        foreach (var svc in Provider.GetServices<IHostedService>())
-            await svc.StopAsync(CancellationToken.None);
+        using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            await _cts.CancelAsync().WaitAsync(shutdown.Token);
+            foreach (var svc in Provider.GetServices<IHostedService>())
+                await svc.StopAsync(shutdown.Token).WaitAsync(shutdown.Token);
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
 
         _cts.Dispose();
 
-        // Clean up AWS resources created during this test
-        var sqsClient = Provider.GetRequiredService<IAmazonSQS>();
-        var snsClient = Provider.GetRequiredService<IAmazonSimpleNotificationService>();
-        var logger = Provider.GetRequiredService<ILogger<LocalstackTestFixtureBase>>();
+        try
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var sqsClient = Provider.GetRequiredService<IAmazonSQS>();
+            var snsClient = Provider.GetRequiredService<IAmazonSimpleNotificationService>();
+            var logger = Provider.GetRequiredService<ILogger<LocalstackTestFixtureBase>>();
+            await TestHelpers.CleanupResourcesByPrefixAsync(
+                sqsClient, snsClient, QueuePrefix, TopicPrefix, logger, cleanup.Token);
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
 
-        await TestHelpers.CleanupResourcesByPrefixAsync(sqsClient, snsClient, QueuePrefix, TopicPrefix, logger);
+        try
+        {
+            await Provider.DisposeAsync();
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+        }
 
-        await Provider.DisposeAsync();
+        failure?.Throw();
     }
 }

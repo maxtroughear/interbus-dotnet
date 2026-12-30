@@ -72,6 +72,7 @@ Read [How message pumps work](./message-pumps.md) for the shared runtime, transp
   - Saga repository via `UseDynamoDbRepository<TSaga, TState>(...)`
 - **Scheduling providers**
   - [TickerQ](../reference/tickerq.md) via `AddTickerQScheduler()`
+  - Azure Service Bus via `AddAzureServiceBusScheduler()`
   - Hangfire via `AddHangfireScheduler()`
   - Amazon EventBridge scheduler via `AddEventBridgeScheduler(...)`
 - **Compile-time registration**
@@ -83,7 +84,7 @@ Read [How message pumps work](./message-pumps.md) for the shared runtime, transp
 - Consumer middleware composition
 - Retry middleware (`UseRetryMiddleware(...)`)
 - Saga orchestration and state lifecycle (persist, complete, delete)
-- Scheduling abstraction (`AddScheduling(...)`, `IScheduler`)
+- [Scheduling](../how-to-guides/scheduling.md) abstraction (`AddScheduling(...)`, `IScheduler`)
 - Durable outbox support with EF Core
 
 ## Routing Conventions
@@ -95,6 +96,21 @@ Read [How message pumps work](./message-pumps.md) for the shared runtime, transp
 
 - **`Publish<T>(message)`** — Writes to the topic → fans out to **all** subscriber queues.
 - **`Send<TConsumer, T>(message)`** — Writes directly to the specific consumer's queue (bypasses topic fan-out).
+
+### Destination provisioning
+
+Provision consumer queues before sending to them. Consumer registration normally provisions
+the queue during the receiving application's topology setup. A producer can send to that queue
+without registering the consumer locally. If no application provisions the queue through
+consumer registration, provision it separately before sending. A direct send generally uses the
+named destination as-is. Depending on the transport, a missing queue can cause an error or
+leave the message unrouted.
+
+Topics are generally ensured when publishing. Fan-out still depends on the subscriptions or
+bindings created by consumer topology.
+
+PostgreSQL is the queue provisioning exception. Its first direct send to an unknown queue
+creates the queue record and stores the message for later consumption.
 
 ## Message Flow
 

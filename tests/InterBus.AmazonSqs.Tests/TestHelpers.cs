@@ -48,15 +48,15 @@ public static class TestHelpers
         IAmazonSimpleNotificationService snsClient,
         string queuePrefix,
         string topicPrefix,
-        ILogger? logger = null)
+        ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
-            await DeleteQueuesWithPrefixAsync(sqsClient, queuePrefix, logger);
+            await DeleteQueuesWithPrefixAsync(sqsClient, queuePrefix, logger, cancellationToken);
 
-            await DeleteTopicsWithPrefixAsync(snsClient, topicPrefix, logger);
+            await DeleteTopicsWithPrefixAsync(snsClient, topicPrefix, logger, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger?.LogError(ex,
                 "Error cleaning up AWS resources with prefixes queue={QueuePrefix}, topic={TopicPrefix}", queuePrefix,
@@ -71,11 +71,11 @@ public static class TestHelpers
     private static async Task DeleteQueuesWithPrefixAsync(
         IAmazonSQS sqsClient,
         string queuePrefix,
-        ILogger? logger = null)
+        ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
-            var response = await sqsClient.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = queuePrefix });
+            var response = await sqsClient.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = queuePrefix }, cancellationToken);
 
             if (response.QueueUrls == null || response.QueueUrls.Count == 0)
             {
@@ -88,15 +88,15 @@ public static class TestHelpers
                 try
                 {
                     logger?.LogDebug("Deleting SQS queue: {QueueUrl}", queueUrl);
-                    await sqsClient.DeleteQueueAsync(queueUrl);
+                    await sqsClient.DeleteQueueAsync(queueUrl, cancellationToken);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     logger?.LogWarning(ex, "Failed to delete SQS queue {QueueUrl}", queueUrl);
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(ex, "Error listing SQS queues with prefix {QueuePrefix}", queuePrefix);
         }
@@ -108,14 +108,14 @@ public static class TestHelpers
     private static async Task DeleteTopicsWithPrefixAsync(
         IAmazonSimpleNotificationService snsClient,
         string topicPrefix,
-        ILogger? logger = null)
+        ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
             string? nextToken = null;
             do
             {
-                var response = await snsClient.ListTopicsAsync(nextToken);
+                var response = await snsClient.ListTopicsAsync(nextToken, cancellationToken);
 
                 if (response.Topics == null || response.Topics.Count == 0)
                     break;
@@ -134,12 +134,12 @@ public static class TestHelpers
                 {
                     try
                     {
-                        await DeleteSubscriptionsByTopicAsync(snsClient, topic.TopicArn, logger);
+                        await DeleteSubscriptionsByTopicAsync(snsClient, topic.TopicArn, logger, cancellationToken);
 
                         logger?.LogDebug("Deleting SNS topic: {TopicArn}", topic.TopicArn);
-                        await snsClient.DeleteTopicAsync(topic.TopicArn);
+                        await snsClient.DeleteTopicAsync(topic.TopicArn, cancellationToken);
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         logger?.LogWarning(ex, "Failed to delete SNS topic {TopicArn}", topic.TopicArn);
                     }
@@ -148,7 +148,7 @@ public static class TestHelpers
                 nextToken = response.NextToken;
             } while (!string.IsNullOrEmpty(nextToken));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(ex, "Error listing SNS topics with prefix {TopicPrefix}", topicPrefix);
         }
@@ -161,7 +161,7 @@ public static class TestHelpers
     private static async Task DeleteSubscriptionsByTopicAsync(
         IAmazonSimpleNotificationService snsClient,
         string topicArn,
-        ILogger? logger = null)
+        ILogger? logger, CancellationToken cancellationToken)
     {
         string? nextToken = null;
 
@@ -175,9 +175,9 @@ public static class TestHelpers
                     {
                         TopicArn = topicArn,
                         NextToken = nextToken,
-                    });
+                    }, cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 logger?.LogWarning(ex, "Error listing subscriptions for SNS topic {TopicArn}", topicArn);
                 return;
@@ -195,9 +195,9 @@ public static class TestHelpers
                 {
                     logger?.LogDebug("Deleting SNS subscription: {SubscriptionArn}", subscription.SubscriptionArn);
                     await snsClient.UnsubscribeAsync(
-                        new UnsubscribeRequest { SubscriptionArn = subscription.SubscriptionArn });
+                        new UnsubscribeRequest { SubscriptionArn = subscription.SubscriptionArn }, cancellationToken);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     logger?.LogWarning(
                         ex,

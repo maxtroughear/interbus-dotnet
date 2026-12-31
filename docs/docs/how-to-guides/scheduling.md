@@ -21,8 +21,16 @@ Provider extensions include `AddTickerQScheduler()`, `AddHangfireScheduler()`,
 `AddEventBridgeScheduler(...)`, and [AddAzureServiceBusScheduler()](./azure-service-bus-scheduling.md).
 Configure the chosen provider's dependencies in the host.
 
+For commercial TickerQ with EF Core, use `AddTransactionalTickerQScheduler()` to stage direct
+publishes and sends in the same transaction as business changes. See the
+[TickerQ registration and commit requirements](../reference/tickerq.md#schedule-in-the-business-transaction).
+
 For command-based scheduling, register `AddSchedulingConsumer()` through the scheduler builder
 in the application processing the commands. This may be the caller or a dedicated service.
+Each command runs in a separate consumer scope. For TickerQ, use `AddTickerQScheduler()` on the
+receiver so it persists the job before reporting creation. See
+[TickerQ command-based scheduling](../reference/tickerq.md#schedule-through-a-command-consumer).
+
 `ViaRequest()` waits for schedule creation; its `CancelAsync` still publishes a cancellation
 command, as does `ViaPublish()`. Completion of those cancellation calls confirms command
 publication, not that the provider has finished canceling the delivery.

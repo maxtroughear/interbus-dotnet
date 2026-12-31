@@ -79,7 +79,6 @@ public static class ServiceCollectionExtensions
 
             services.AddSingleton<Dispatcher>();
             services.AddSingleton<DeliveryProcessor>();
-            services.TryAddSingleton<TimeProvider>(TimeProvider.System);
             
             services.AddScoped<DispatchPipelineExecutor>();
             services.AddScoped<ConsumePipelineExecutor>();

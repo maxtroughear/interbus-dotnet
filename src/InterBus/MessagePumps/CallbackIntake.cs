@@ -6,7 +6,8 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
     private readonly TaskCompletionSource<Exception> _failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _stopping;
     private bool _started;
-    private PauseReason _pauses;
+    private readonly HashSet<object> _holds = new(ReferenceEqualityComparer.Instance);
+    private readonly object _manualPause = new();
     private readonly TaskCompletionSource _startedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task Started => _startedSignal.Task;
     public Task Ready => source.Ready;
@@ -32,20 +33,21 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
             _startedSignal.TrySetResult();
         }, operationToken, starting: true);
 
-    public Task PauseAsync(CancellationToken token) => SetPausedAsync(PauseReason.Manual, true, token);
-    public Task ResumeAsync(CancellationToken token) => SetPausedAsync(PauseReason.Manual, false, token);
+    public Task PauseAsync(CancellationToken token) => SetPausedAsync(_manualPause, true, token);
+    public Task ResumeAsync(CancellationToken token) => SetPausedAsync(_manualPause, false, token);
 
-    internal Task SetPausedAsync(PauseReason reason, bool paused, CancellationToken token) =>
+    internal Task SetPausedAsync(object owner, bool paused, CancellationToken token, bool lifetimeControl = false) =>
         ControlAsync(async () =>
         {
             if (!_started) throw new InvalidOperationException("Callback intake has not started");
-            var previous = _pauses;
-            _pauses = paused ? previous | reason : previous & ~reason;
-            if (previous == PauseReason.None && _pauses != PauseReason.None)
+            var wasPaused = _holds.Count != 0;
+            if (paused) _holds.Add(owner);
+            else _holds.Remove(owner);
+            if (!wasPaused && _holds.Count != 0)
                 await source.PauseAsync(token);
-            else if (previous != PauseReason.None && _pauses == PauseReason.None)
+            else if (wasPaused && _holds.Count == 0)
                 await source.ResumeAsync(token);
-        }, token, expectedShutdownCancellation: reason == PauseReason.Circuit);
+        }, token, expectedShutdownCancellation: lifetimeControl);
 
     internal void BeginStop() => Interlocked.Exchange(ref _stopping, 1);
 
@@ -69,7 +71,7 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
                 throw new InvalidOperationException("Callback intake is stopping");
             }
             try { await action(); }
-            // The runtime follows canceled startup with terminal pause and drain
+            // Terminal stop follows canceled startup or lifetime-owned control with pause and drain
             catch (OperationCanceledException) when ((starting || expectedShutdownCancellation) && token.IsCancellationRequested) { throw; }
             catch (Exception error) { _failure.TrySetResult(error); throw; }
         }

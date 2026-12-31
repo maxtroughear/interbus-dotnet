@@ -1,22 +1,20 @@
 namespace InterBus.MessagePumps;
 
-[Flags]
-internal enum PauseReason { None = 0, Manual = 1, Circuit = 2 }
-
 internal sealed class IntakePause
 {
     private readonly object _gate = new();
-    private PauseReason _reasons;
+    private readonly HashSet<object> _holds = new(ReferenceEqualityComparer.Instance);
     private TaskCompletionSource? _resumed;
 
-    public bool IsPaused { get { lock (_gate) return _reasons != PauseReason.None; } }
+    public bool IsPaused { get { lock (_gate) return _holds.Count != 0; } }
 
-    public void Set(PauseReason reason, bool paused)
+    public void Set(object owner, bool paused)
     {
         lock (_gate)
         {
-            _reasons = paused ? _reasons | reason : _reasons & ~reason;
-            if (_reasons != PauseReason.None) _resumed ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (paused) _holds.Add(owner);
+            else _holds.Remove(owner);
+            if (_holds.Count != 0) _resumed ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
             else
             {
                 _resumed?.TrySetResult();

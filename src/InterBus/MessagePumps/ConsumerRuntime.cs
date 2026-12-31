@@ -1,5 +1,4 @@
 using InterBus.Consuming;
-using InterBus.Dispatching;
 
 namespace InterBus.MessagePumps;
 
@@ -7,7 +6,6 @@ namespace InterBus.MessagePumps;
 public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProcessor processor, Action<Exception>? reportFailure = null)
 {
     internal IntakePause? Pause { get; init; }
-    internal Action<DispatchResult>? ObserveDispatch { get; init; }
     internal Action<PollResult?, Exception?>? ObserveAcquisition { get; init; }
 
     /// <summary>Runs initialized sources until intake stops, then drains accepted deliveries using the processing token.</summary>
@@ -72,7 +70,7 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
                 await concurrency.WaitAsync(processingToken);
                 entered = true;
                 transferred = true;
-                await processor.ProcessAsync(descriptor, entry.Delivery, processingToken, ObserveDispatch);
+                await processor.ProcessAsync(descriptor, entry.Delivery, processingToken);
             }
             catch (OperationCanceledException) when (processingToken.IsCancellationRequested) { }
             catch (Exception error) { reportFailure?.Invoke(error); await intake.CancelAsync(); throw; }
@@ -115,7 +113,7 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
                 {
                     if (accepted) throw new InvalidOperationException("Scoped iteration accepted multiple deliveries");
                     accepted = true;
-                    await processor.ProcessAsync(descriptor, delivery, ct, ObserveDispatch);
+                    await processor.ProcessAsync(descriptor, delivery, ct);
                 }, token, processingToken);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested || processingToken.IsCancellationRequested) { throw; }
@@ -134,7 +132,7 @@ public sealed class ConsumerRuntime(ConsumerDescriptor descriptor, DeliveryProce
         {
             try
             {
-                await source.StartAsync((delivery, token) => processor.ProcessAsync(descriptor, delivery, token, ObserveDispatch), processingToken, intake.Token);
+                await source.StartAsync((delivery, token) => processor.ProcessAsync(descriptor, delivery, token), processingToken, intake.Token);
                 await Task.Delay(Timeout.Infinite, intake.Token);
             }
             catch (OperationCanceledException) when (intake.IsCancellationRequested) { }

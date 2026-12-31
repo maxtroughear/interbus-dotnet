@@ -1,5 +1,8 @@
 using InterBus.Consuming;
 using InterBus.Resilience;
+using InterBus.MessagePumps;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using InterBus.Dispatching;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -19,13 +22,24 @@ public static class PumpCircuitBreakerInterBusBuilderExtensions
         configure?.Invoke(options);
         options.Validate();
         ValidateConfiguration(builder.Services, builder.Descriptor, enabling: true);
-        builder.Descriptor.PumpCircuitBreaker = options;
+        if (IsConfigured(builder.Services, builder.Descriptor.ConsumerType))
+            throw new InvalidOperationException("A pump circuit breaker is already configured for this consumer");
+        var key = builder.Descriptor.ConsumerType;
+        builder.Services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        builder.Services.AddKeyedSingleton<IDispatchOutcomeObserver>(key, (services, _) =>
+            new PumpCircuitBreaker(services.GetRequiredKeyedService<PumpCircuitBreakerOptions>(key), services.GetRequiredService<TimeProvider>(),
+                services.GetRequiredService<PumpController>(), services.GetRequiredService<ILogger<PumpCircuitBreaker>>()));
+        builder.Services.AddKeyedSingleton<PumpCircuitBreakerOptions>(key, options);
         return builder;
     }
 
+    internal static bool IsConfigured(IServiceCollection services, Type consumerType) =>
+        services.Any(service => service.IsKeyedService && service.ServiceType == typeof(PumpCircuitBreakerOptions) &&
+            Equals(service.ServiceKey, consumerType));
+
     internal static void ValidateConfiguration(IServiceCollection services, ConsumerDescriptor descriptor, bool enabling = false)
     {
-        if ((enabling || descriptor.PumpCircuitBreaker is not null) && services.Any(service =>
+        if ((enabling || IsConfigured(services, descriptor.ConsumerType)) && services.Any(service =>
             service.IsKeyedService && service.ServiceType == typeof(IDispatchMiddleware) &&
             Equals(service.ServiceKey, descriptor.ConsumerType) &&
             service.KeyedImplementationType == typeof(CircuitBreakerDispatchMiddleware)))

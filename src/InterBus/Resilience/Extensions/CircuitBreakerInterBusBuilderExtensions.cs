@@ -18,7 +18,7 @@ public static class CircuitBreakerInterBusBuilderExtensions
         this ConsumerBuilder builder,
         Action<CircuitBreakerOptions>? configure = null)
     {
-        if (builder.Descriptor.PumpCircuitBreaker is not null)
+        if (PumpCircuitBreakerInterBusBuilderExtensions.IsConfigured(builder.Services, builder.Descriptor.ConsumerType))
             throw new InvalidOperationException("UseCircuitBreakerMiddleware cannot be combined with UsePumpCircuitBreaker: dispatch-only admission can reject already accepted work");
         var options = new CircuitBreakerOptions();
         configure?.Invoke(options);

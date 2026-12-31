@@ -3,15 +3,17 @@ using InterBus.Consuming;
 namespace InterBus.MessagePumps;
 
 /// <summary>Owns one supervised runtime per consumer and exposes diagnostic snapshots.</summary>
-public sealed class PumpController(IConsumerSourceFactory factory, DeliveryProcessor processor, TimeProvider timeProvider)
+public sealed class PumpController(IConsumerSourceFactory factory, DeliveryProcessor processor)
 {
-    /// <summary>Creates a controller using the system clock.</summary>
-    public PumpController(IConsumerSourceFactory factory, DeliveryProcessor processor)
-        : this(factory, processor, TimeProvider.System) { }
-
     private readonly List<PumpLifetime> _pumps = [];
     /// <summary>A snapshot retaining terminal states and failures for diagnostics.</summary>
     public IReadOnlyList<PumpLifetime> Pumps { get { lock (_pumps) return _pumps.ToArray(); } }
+
+    internal PumpLifetime? FindActivePump(ConsumerDescriptor consumer)
+    {
+        lock (_pumps)
+            return _pumps.Find(pump => pump.Consumer == consumer && !pump.Stopping.IsCancellationRequested);
+    }
 
     /// <summary>Creates and initializes a consumer runtime before returning.</summary>
     public async Task<PumpLifetime> CreatePumpAsync(ConsumerDescriptor consumer, CancellationToken cancellationToken = default)
@@ -23,7 +25,7 @@ public sealed class PumpController(IConsumerSourceFactory factory, DeliveryProce
                 !existing.Completion.IsCompleted)!;
             if (pump is null)
             {
-                pump = new PumpLifetime(consumer, factory.Create(consumer), processor, timeProvider);
+                pump = new PumpLifetime(consumer, factory.Create(consumer), processor);
                 _pumps.Add(pump);
             }
         }

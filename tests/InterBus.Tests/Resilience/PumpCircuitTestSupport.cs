@@ -32,12 +32,14 @@ public sealed partial class PumpCircuitTests
         private readonly PumpController _controller;
         private readonly List<TaskCompletionSource> _gates = [];
         public ManualClock Clock { get; } = new();
+        public OutcomeLog Outcomes => _provider.GetRequiredService<OutcomeLog>();
         public PumpLifetime Lifetime => _controller.Pumps.Single();
         public PumpTest(IConsumerSource source, Func<DispatchContext, CancellationToken, Task>? dispatch = null,
-            Action<PumpCircuitBreakerOptions>? configure = null, bool recoverInMiddleware = false)
+            Action<PumpCircuitBreakerOptions>? configure = null, bool recoverInMiddleware = false, bool addObservers = false)
         {
             var services = new ServiceCollection();
             services.AddLogging();
+            services.AddSingleton(new OutcomeLog());
             services.AddSingleton<TimeProvider>(Clock);
             services.AddSingleton<IConsumerSourceFactory>(new Factory(source));
             services.AddInterBus(bus => bus.RegisterConsumer<TestConsumer>(consumer =>
@@ -49,6 +51,8 @@ public sealed partial class PumpCircuitTests
                     configure?.Invoke(options);
                 });
                 if (recoverInMiddleware) consumer.UseDispatchMiddleware<RecoveringMiddleware>();
+                if (addObservers) consumer.ObserveDispatchOutcomes<ThrowingObserver>()
+                    .ObserveDispatchOutcomes<RecordingObserver>();
                 consumer.Dispatch((context, _, _, token) => dispatch?.Invoke(context, token) ?? Task.CompletedTask);
             }));
             _provider = services.BuildServiceProvider();

@@ -56,6 +56,17 @@ public class ConsumerBuilder(ConsumerDescriptor descriptor, IServiceCollection s
         return this;
     }
 
+    /// <summary>Registers a scoped observer of final dispatch outcomes for this consumer.</summary>
+    /// <typeparam name="TObserver">The observer implementation.</typeparam>
+    /// <returns>The consumer builder.</returns>
+    public ConsumerBuilder ObserveDispatchOutcomes<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TObserver>()
+        where TObserver : class, IDispatchOutcomeObserver
+    {
+        services.AddKeyedScoped<IDispatchOutcomeObserver, TObserver>(descriptor.ConsumerType);
+        return this;
+    }
+
     /// <summary>
     /// Add a middleware step to the consume pipeline for this consumer only.
     /// Steps are executed in registration order - the first registered step is outermost

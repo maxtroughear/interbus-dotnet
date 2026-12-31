@@ -1,4 +1,6 @@
 using InterBus.Dispatching;
+using InterBus.Consuming;
+using System.Collections.Concurrent;
 using InterBus.MessagePumps;
 using Xunit;
 
@@ -25,7 +27,6 @@ public sealed partial class PumpCircuitTests
         await test.StartAsync();
         await first.Settling.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
         await UntilAsync(() => test.Clock.TimerCount > 0);
-        Assert.True(test.Lifetime.IsCircuitOpen);
         source.Enqueue(later);
         release.SetResult();
         await UntilAsync(() => buffered.Disposed);
@@ -33,7 +34,7 @@ public sealed partial class PumpCircuitTests
 
         await test.AdvanceBreakAsync();
         await UntilAsync(() => later.Disposed);
-        Assert.False(test.Lifetime.IsCircuitOpen);
+        Assert.Equal(0, test.Clock.TimerCount);
         Assert.Equal(1, first.Settlements);
         Assert.Equal(1, buffered.Settlements);
     }
@@ -58,7 +59,7 @@ public sealed partial class PumpCircuitTests
 
         await test.AdvanceBreakAsync();
         await UntilAsync(() => next.Disposed);
-        Assert.False(test.Lifetime.IsCircuitOpen);
+        Assert.Equal(0, test.Clock.TimerCount);
     }
 
     [Fact]
@@ -76,7 +77,7 @@ public sealed partial class PumpCircuitTests
         release.SetResult();
         await manualPause.WaitAsync(TimeSpan.FromSeconds(5), Token);
         await test.AdvanceBreakAsync();
-        await UntilAsync(() => !test.Lifetime.IsCircuitOpen);
+        await UntilAsync(() => test.Clock.TimerCount == 0);
         Assert.Equal(0, source.Resumes);
         await test.Lifetime.ResumeAsync(Token);
         await UntilAsync(() => source.Resumes == 1);
@@ -112,7 +113,7 @@ public sealed partial class PumpCircuitTests
         await using var test = new PumpTest(new BufferedSource(invalid, unsettled), FailFirst);
         await test.StartAsync();
         await UntilAsync(() => invalid.Disposed && unsettled.Disposed);
-        Assert.False(test.Lifetime.IsCircuitOpen);
+        Assert.Equal(0, test.Clock.TimerCount);
         Assert.Equal(1, invalid.Settlements);
         Assert.Equal(1, unsettled.Settlements);
     }
@@ -125,7 +126,7 @@ public sealed partial class PumpCircuitTests
         await test.StartAsync();
         await UntilAsync(() => delivery.Disposed);
         Assert.Equal(DispatchResultKind.Success, delivery.Result!.Kind);
-        Assert.False(test.Lifetime.IsCircuitOpen);
+        Assert.Equal(0, test.Clock.TimerCount);
     }
 
     public sealed class RecoveringMiddleware : IDispatchMiddleware
@@ -139,6 +140,47 @@ public sealed partial class PumpCircuitTests
     }
 
     [Fact]
+    public async Task RegisteredObservers_ReceiveFinalOutcomeAndAreIsolated()
+    {
+        var delivery = new Delivery(1);
+        await using var test = new PumpTest(new BufferedSource(delivery), FailFirst,
+            recoverInMiddleware: true, addObservers: true);
+        await test.StartAsync();
+        await UntilAsync(() => delivery.Disposed);
+        Assert.Same(DispatchResult.Success, Assert.Single(test.Outcomes.Results));
+        Assert.Same(DispatchResult.Success, delivery.Result);
+    }
+
+    [Fact]
+    public async Task CallbackPauseLeases_ResumeOnlyAfterTheLastLeaseIsReleased()
+    {
+        var source = new CallbackSource();
+        await using var test = new PumpTest(source);
+        await test.StartAsync();
+        await using var first = await test.Lifetime.AcquirePauseAsync();
+        await using var second = await test.Lifetime.AcquirePauseAsync();
+        await first.DisposeAsync();
+        Assert.Equal(0, source.Resumes);
+        await second.DisposeAsync();
+        Assert.Equal(1, source.Resumes);
+    }
+
+    public sealed class OutcomeLog
+    {
+        public ConcurrentQueue<DispatchResult> Results { get; } = new();
+    }
+
+    public sealed class RecordingObserver(OutcomeLog log) : IDispatchOutcomeObserver
+    {
+        public void Observe(ConsumerDescriptor consumer, DispatchResult result) => log.Results.Enqueue(result);
+    }
+
+    public sealed class ThrowingObserver : IDispatchOutcomeObserver
+    {
+        public void Observe(ConsumerDescriptor consumer, DispatchResult result) => throw new InvalidOperationException();
+    }
+
+    [Fact]
     public async Task SuccessfulOutcome_CanBringFailureWindowToMinimumThroughput()
     {
         var first = new Delivery(1);
@@ -147,9 +189,9 @@ public sealed partial class PumpCircuitTests
         await using var test = new PumpTest(source, FailFirst, options => options.MinimumThroughput = 2);
         await test.StartAsync();
         await UntilAsync(() => first.Disposed);
-        Assert.False(test.Lifetime.IsCircuitOpen);
+        Assert.Equal(0, test.Clock.TimerCount);
         source.Enqueue(second);
         await UntilAsync(() => second.Disposed);
-        Assert.True(test.Lifetime.IsCircuitOpen);
+        await UntilAsync(() => test.Clock.TimerCount > 0);
     }
 }

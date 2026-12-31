@@ -93,8 +93,13 @@ operations already in progress can finish. Once the pause is in effect, the brea
 timer runs, then the pump resumes at its normal concurrency. Callback sources
 finish draining before their pause completes. A manual pause continues to hold
 intake until the operator calls `PumpLifetime.ResumeAsync`. Shutdown cancels
-automatic recovery. Each consumer lifetime has its own circuit and exposes
-`IsCircuitOpen` for diagnostics.
+automatic recovery. Each pump lifetime has its own circuit window.
+
+Register additional final-outcome observers with
+`consumer.ObserveDispatchOutcomes<TObserver>()`. Observers run in the dispatch
+scope after middleware and before settlement. A component that needs to hold
+intake can call `PumpLifetime.AcquirePauseAsync()` outside dispatch and dispose
+the returned lease to release its hold. Intake resumes when all holds clear.
 
 Use either `UsePumpCircuitBreaker` or `UseCircuitBreakerMiddleware` on a given
 consumer. Replace the dispatch-only middleware when migrating to intake pausing.

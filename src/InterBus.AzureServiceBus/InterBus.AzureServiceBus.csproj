@@ -6,6 +6,7 @@
     </PropertyGroup>
     <ItemGroup>
         <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0"/>
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="..\InterBus\InterBus.csproj"/>

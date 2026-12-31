@@ -16,6 +16,7 @@ using Xunit;
 
 namespace InterBus.TickerQ.Tests;
 
+[Collection(nameof(TickerQSchedulerTests))]
 public sealed class TickerQSchedulerTests
 {
     private const string RedisVariable = "INTERBUS_TICKERQ_CUTOVER_REDIS";

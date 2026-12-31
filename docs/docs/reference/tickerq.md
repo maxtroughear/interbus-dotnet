@@ -54,6 +54,49 @@ Mount the authorized `.tqlicense` file outside source control and grant the host
 
 TickerQ 10.6.1 manages reconciliation epochs automatically by default. Use `UseReconciliationEpoch(...)` only for manual epoch control as described in the upstream rollout guide. When managing epochs manually, configure matching replicas with the same positive deployment epoch and advance it according to TickerQ's activation rules. [TickerQ licensing](https://tickerq.net/docs/getting-started/licensing) · [TickerQ changelog](https://tickerq.net/docs/changelog)
 
+### Schedule in the business transaction
+
+In the commercial host example, use `AddTransactionalTickerQScheduler()` to opt in to staging both scheduled publishes and queue sends. The extension registers direct scheduling. Configure your application's scoped relational EF Core context in TickerQ and apply the migrations for the combined business and TickerQ model before starting the host. For SQLite, add `TickerQ.EntityFrameworkCore` 10.6.1 and `Microsoft.EntityFrameworkCore.Sqlite`.
+
+```csharp
+using Microsoft.EntityFrameworkCore;
+using TickerQ.EntityFrameworkCore.Customizer;
+using TickerQ.EntityFrameworkCore.DependencyInjection;
+
+// In the AddInterBus callback
+bus.AddScheduling(scheduler => scheduler.AddTransactionalTickerQScheduler());
+
+// In application service registration
+builder.Services.AddDbContext<OrdersDbContext>(db => db.UseSqlite(connectionString));
+
+// In the existing AddTickerQ callback, alongside the license and namespace
+options.AddOperationalStore(store =>
+    store.UseApplicationDbContext<OrdersDbContext>(ConfigurationType.UseModelCustomizer));
+```
+
+Inject `IScheduler` and `OrdersDbContext` into the same scoped service, or resolve both from the same explicit DI scope. Await operations on that context sequentially.
+
+```csharp
+await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+db.Orders.Add(order);
+var scheduleId = await scheduler.SchedulePublishAsync(
+    new OrderCreated(order.Id), dueAt, cancellationToken);
+await db.SaveChangesAsync(cancellationToken);
+await transaction.CommitAsync(cancellationToken);
+```
+
+Staging returns a schedule ID before any writes. The ID becomes durable after commit, or after a successful `SaveChangesAsync` when EF owns the transaction. Rolling back discards the business change and the scheduled delivery. Cancel committed deliveries through `CancelAsync`, which runs independently of the business transaction.
+
+Transactional scheduling requires `UseApplicationDbContext` and a DI-scoped application context. TickerQ reports unsupported setups such as a dedicated TickerQ context, in-memory storage, or a manager resolved from the root provider. With `AddTickerQScheduler()`, scheduling uses independent persistence and continues to support other TickerQ stores. [TickerQ transactional scheduling](https://tickerq.net/docs/entity-framework/transactional-scheduling)
+
+### Schedule through a command consumer
+
+`ViaPublish()` and `ViaRequest()` send a scheduling command to a separate consumer scope, even when the caller and consumer run in the same host. The consumer cannot join the caller's EF transaction. Register `AddTickerQScheduler()` alongside `AddSchedulingConsumer()` so the receiver persists the job before publishing `ScheduleCreatedEvent` or sending the request reply.
+
+The built-in scheduling consumer publishes the event and sends any reply as soon as the provider returns. It never saves or commits the application context itself. If it receives a transactional provider, the returned ID identifies a job staged in the receiver's context. Without a save and commit in that scope, the job is discarded when the scope ends. Any receiver-side transaction applies only to work inside that scope, and creation events and replies need to be deferred until that transaction commits.
+
+With `ViaPublish()` and an EF Core outbox on the caller, the business changes and the scheduling command can commit together. The receiving consumer creates the TickerQ job later, in a separate persistence operation.
+
 ## Move persisted schedules from 10.4.0
 
 Rehearse the [TickerQ upgrade procedure](https://tickerq.net/docs/getting-started/migration) and [provider-specific storage upgrade](https://tickerq.net/docs/guides/storage-upgrade) against a copy of your store. Back up the store and any persistent Data Protection key ring, verify the rollback procedure, then drain legacy writers before adopting the first runtime partition. Identify the application that owns each legacy job. For EF Core, generate and apply an application-owned migration against the target TickerQ model before starting upgraded scheduler nodes.
@@ -84,7 +127,7 @@ To run the commercial suite, set `INTERBUS_TICKERQ_LICENSE_PATH` to an absolute 
 dotnet test --project tests/InterBus.TickerQ.Tests/InterBus.TickerQ.Tests.csproj
 ```
 
-On pushes to `main`, GitHub Actions runs the commercial in-memory test using the `INTERBUS_TICKERQ_LICENSE_BASE64` secret. The workflow decodes the certificate into a private temporary file and removes it after the test.
+The commercial suite verifies EF Core commit and rollback with SQLite. The licensed run also verifies delivery after commit and includes the commercial in-memory scheduling test. On pushes to `main`, GitHub Actions decodes the `INTERBUS_TICKERQ_LICENSE_BASE64` secret into a private temporary file and removes it after the tests.
 
 ### Redis cutover test
 

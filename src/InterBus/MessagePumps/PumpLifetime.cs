@@ -5,7 +5,6 @@ namespace InterBus.MessagePumps;
 /// <summary>Supervises initialization, intake, graceful drain and disposal for one consumer.</summary>
 public sealed class PumpLifetime : IAsyncDisposable
 {
-    private readonly IntakePause _pollingPause = new();
     private readonly object _manualPause = new();
     private readonly CancellationTokenSource _intake = new();
 
@@ -14,7 +13,7 @@ public sealed class PumpLifetime : IAsyncDisposable
 
     private readonly IConsumerSource _source;
     private readonly DeliveryProcessor _processor;
-    private readonly CallbackIntake? _callback;
+    private ConsumerRuntime? _runtime;
 
     /// <summary>Creates a supervised lifetime for a consumer and its source.</summary>
     /// <param name="consumer">The consumer descriptor.</param>
@@ -25,7 +24,6 @@ public sealed class PumpLifetime : IAsyncDisposable
         Consumer = consumer;
         _source = source;
         _processor = processor;
-        _callback = source is ICallbackSource callback ? new CallbackIntake(callback) : null;
         Stopping = _intake.Token;
     }
     private readonly object _gate = new();
@@ -69,19 +67,11 @@ public sealed class PumpLifetime : IAsyncDisposable
         using var initialization = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _intake.Token);
         try
         {
-            var models = (_source is IBufferedPollingSource ? 1 : 0) + (_source is IScopedPollingSource ? 1 : 0) + (_source is ICallbackSource ? 1 : 0);
-            if (models != 1) throw new InvalidOperationException("Source must implement exactly one execution interface");
-            if (Consumer.ConcurrencyCount < 1 || Consumer.PumpCount < 1) throw new InvalidOperationException("Consumer concurrency and pump count must be positive");
-            if (_source is not IBufferedPollingSource && Consumer.PumpCount != 1) throw new InvalidOperationException("Scoped and callback sources require PumpCount = 1");
-            if (_source is IBufferedPollingSource settings)
-            {
-                if (settings.PrefetchCount < 0 || settings.MaxBatchSize < 1) throw new InvalidOperationException("Invalid polling capacity");
-                _ = checked(Consumer.ConcurrencyCount + settings.PrefetchCount);
-            }
+            _runtime = ConsumerRuntime.Create(Consumer, _source, _processor, ReportFailure);
             await _source.InitializeAsync(initialization.Token);
             initialization.Token.ThrowIfCancellationRequested();
             runtimeStarted = true;
-            _ = SuperviseAsync();
+            _ = SuperviseAsync(_runtime);
             var ready = _source.Ready;
             if (await Task.WhenAny(ready, Completion).WaitAsync(initialization.Token) == Completion)
             {
@@ -123,10 +113,10 @@ public sealed class PumpLifetime : IAsyncDisposable
     }
 
     /// <summary>Pauses new intake. Work already accepted can finish.</summary>
-    public Task PauseAsync(CancellationToken operationToken = default) => SetManualPauseAsync(true, operationToken);
+    public Task PauseAsync(CancellationToken operationToken = default) => SetPausedAsync(_manualPause, true, operationToken, lifetimeControl: false);
 
     /// <summary>Releases the manual pause. Intake resumes once all pause leases are released.</summary>
-    public Task ResumeAsync(CancellationToken operationToken = default) => SetManualPauseAsync(false, operationToken);
+    public Task ResumeAsync(CancellationToken operationToken = default) => SetPausedAsync(_manualPause, false, operationToken, lifetimeControl: false);
 
     /// <summary>Holds intake until the returned lease is disposed or the pump stops.</summary>
     /// <remarks>Callback sources may drain accepted work before returning. Do not await this from a delivery on this pump.</remarks>
@@ -135,35 +125,26 @@ public sealed class PumpLifetime : IAsyncDisposable
     public async Task<IAsyncDisposable> AcquirePauseAsync()
     {
         var owner = new object();
-        if (_callback is not null) await _callback.Started.WaitAsync(Stopping);
-        await SetLeaseAsync(owner, true);
+        var runtime = _runtime ?? throw new InvalidOperationException("Consumer has not started");
+        await runtime.WaitUntilStartedAsync(Stopping);
+        await SetPausedAsync(owner, true, Stopping, lifetimeControl: true);
         return new PauseLease(this, owner);
     }
 
-    private Task SetManualPauseAsync(bool paused, CancellationToken token)
-    {
-        lock (_gate)
-        {
-            token.ThrowIfCancellationRequested();
-            if (_stopping || Failure is not null) throw new InvalidOperationException("Consumer is stopping");
-            if (_callback is not null) return paused ? _callback.PauseAsync(token) : _callback.ResumeAsync(token);
-            _pollingPause.Set(_manualPause, paused);
-            return Task.CompletedTask;
-        }
-    }
-
-    private Task SetLeaseAsync(object owner, bool paused)
+    private Task SetPausedAsync(object owner, bool paused, CancellationToken token, bool lifetimeControl)
     {
         lock (_gate)
         {
             if (_stopping || Failure is not null || Stopping.IsCancellationRequested)
             {
+                if (!lifetimeControl) throw new InvalidOperationException("Consumer is stopping");
                 if (paused) throw new OperationCanceledException(Stopping);
                 return Task.CompletedTask;
             }
-            if (_callback is not null) return _callback.SetPausedAsync(owner, paused, Stopping, lifetimeControl: true);
-            _pollingPause.Set(owner, paused);
-            return Task.CompletedTask;
+
+            token.ThrowIfCancellationRequested();
+            return (_runtime ?? throw new InvalidOperationException("Consumer has not started"))
+                .SetPausedAsync(owner, paused, token, lifetimeControl);
         }
     }
 
@@ -171,25 +152,15 @@ public sealed class PumpLifetime : IAsyncDisposable
     {
         private int _released;
         public ValueTask DisposeAsync() => Interlocked.Exchange(ref _released, 1) == 0
-            ? new(pump.SetLeaseAsync(owner, false)) : ValueTask.CompletedTask;
+            ? new(pump.SetPausedAsync(owner, false, pump.Stopping, lifetimeControl: true)) : ValueTask.CompletedTask;
     }
 
-    private async Task SuperviseAsync()
+    private async Task SuperviseAsync(ConsumerRuntime runtime)
     {
         Exception? failure = null;
         try
         {
-            var runtime = new ConsumerRuntime(Consumer, _processor, ReportFailure)
-            {
-                Pause = _callback is null ? _pollingPause : null
-            };
-            await (_source switch
-            {
-                IBufferedPollingSource buffered => runtime.RunAsync(buffered, _intake.Token, _processing.Token),
-                IScopedPollingSource scoped => runtime.RunAsync(scoped, _intake.Token, _processing.Token),
-                ICallbackSource => runtime.RunAsync(_callback!, _intake.Token, _processing.Token),
-                _ => throw new InvalidOperationException("Source must implement buffered or managed execution")
-            });
+            await runtime.RunAsync(_intake.Token, _processing.Token);
             if (!_intake.IsCancellationRequested)
                 throw new InvalidOperationException("Consumer source completed unexpectedly");
         }
@@ -225,7 +196,7 @@ public sealed class PumpLifetime : IAsyncDisposable
             _state = PumpState.Faulted;
             _fault.TrySetResult(error);
         }
-        _callback?.BeginStop();
+        _runtime?.BeginStop();
         _intake.Cancel();
     }
 
@@ -261,7 +232,7 @@ public sealed class PumpLifetime : IAsyncDisposable
     private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
         _stopping = true;
-        _callback?.BeginStop();
+        _runtime?.BeginStop();
         if (_state != PumpState.Faulted && _state != PumpState.Stopped) _state = PumpState.Stopping;
         var deadline = cancellationToken.Register(() => _processing.Cancel());
         try

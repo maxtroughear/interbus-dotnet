@@ -132,7 +132,7 @@ public sealed partial class MessagePumpAdapterTests
         await using var source = (IBufferedPollingSource)provider.GetRequiredService<IConsumerSourceFactory>().Create(descriptor);
         await source.InitializeAsync(default);
         using var intake = new CancellationTokenSource();
-        var run = new ConsumerRuntime(descriptor, provider.GetRequiredService<DeliveryProcessor>()).RunAsync(source, intake.Token, default);
+        var run = ConsumerRuntime.Create(descriptor, source, provider.GetRequiredService<DeliveryProcessor>()).RunAsync(intake.Token, default);
         try
         {
             await client.FourRenewed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -165,7 +165,7 @@ public sealed partial class MessagePumpAdapterTests
         await using var source = (IBufferedPollingSource)provider.GetRequiredService<IConsumerSourceFactory>().Create(descriptor);
         await source.InitializeAsync(default);
         using var intake = new CancellationTokenSource();
-        var run = new ConsumerRuntime(descriptor, provider.GetRequiredService<DeliveryProcessor>()).RunAsync(source, intake.Token, default);
+        var run = ConsumerRuntime.Create(descriptor, source, provider.GetRequiredService<DeliveryProcessor>()).RunAsync(intake.Token, default);
         try
         {
             await client.DeleteBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -231,8 +231,8 @@ public sealed partial class MessagePumpAdapterTests
         var descriptor = provider.GetRequiredService<InterBusOptions>().Consumers.Single();
         await using var source = (IBufferedPollingSource)provider.GetRequiredService<IConsumerSourceFactory>().Create(descriptor);
         await source.InitializeAsync(default);
-        await new ConsumerRuntime(descriptor, provider.GetRequiredService<DeliveryProcessor>())
-            .RunAsync(source, intake.Token, default).WaitAsync(TimeSpan.FromSeconds(5));
+        await ConsumerRuntime.Create(descriptor, source, provider.GetRequiredService<DeliveryProcessor>())
+            .RunAsync(intake.Token, default).WaitAsync(TimeSpan.FromSeconds(5));
         await Task.Delay(40);
         Assert.That(client.Deletes, Is.Zero);
         Assert.That(client.Renewals, Is.Zero);

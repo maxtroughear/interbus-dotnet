@@ -17,7 +17,8 @@ public sealed class CallbackBreakerScenarios
     private readonly TaskCompletionSource<bool> _nextDeliverySettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _pauseStarted = Signal();
     private readonly TaskCompletionSource _resumed = Signal();
-    private int _deliveries;
+    private int _resumeStarted;
+    private int _deliveriesBeforeResume;
 
     public static void Configure(InterBusBuilder bus, bool sessions = false)
     {
@@ -61,12 +62,11 @@ public sealed class CallbackBreakerScenarios
             while (_clock.TimerCount == 0) await Task.Delay(10, token);
 
             await publisher.PublishAsync(new OrderPlaced(Guid.NewGuid(), "breaker-test", 2), token);
-            Require(Volatile.Read(ref _deliveries) == 1, "The queued delivery entered dispatch during the break");
             if (stopDuringBreak)
             {
                 await pump.StopAsync(token);
                 _clock.Advance(BreakDuration);
-                Require(!_resumed.Task.IsCompleted && Volatile.Read(ref _deliveries) == 1, "Intake resumed during shutdown");
+                Require(Volatile.Read(ref _resumeStarted) == 0, "Intake attempted to resume during shutdown");
             }
             else
             {
@@ -75,6 +75,7 @@ public sealed class CallbackBreakerScenarios
                 Require(await _nextDeliverySettled.Task.WaitAsync(token), "The transport rejected settlement after recovery");
                 await pump.StopAsync(token);
             }
+            Require(Volatile.Read(ref _deliveriesBeforeResume) == 1, "A second callback entered before automatic resume began");
             Require(pump.State == PumpState.Stopped && pump.Failure is null, "The pump did not stop cleanly");
         }
         finally { _settle.TrySetResult(); }
@@ -155,7 +156,8 @@ public sealed class CallbackBreakerScenarios
         public Task StartAsync(DeliveryHandler process, CancellationToken processingToken, CancellationToken operationToken) =>
             source.StartAsync((delivery, token) =>
             {
-                Interlocked.Increment(ref scenarios._deliveries);
+                if (Volatile.Read(ref scenarios._resumeStarted) == 0)
+                    Interlocked.Increment(ref scenarios._deliveriesBeforeResume);
                 return process(new Delivery(scenarios, delivery), token);
             }, processingToken, operationToken);
         public Task PauseAsync(CancellationToken token)
@@ -165,6 +167,7 @@ public sealed class CallbackBreakerScenarios
         }
         public async Task ResumeAsync(CancellationToken token)
         {
+            Volatile.Write(ref scenarios._resumeStarted, 1);
             await source.ResumeAsync(token);
             scenarios._resumed.TrySetResult();
         }

@@ -14,7 +14,7 @@ Add the core package. For local development and tests, the in-memory transport i
 dotnet add package InterBus
 ```
 
-The in-memory transport extensions and source generator support are included through `InterBus`.
+The in-memory transport extensions and source generator support are included through `InterBus`. For .NET 10 projects, use SDK 10.0.405 or later to run the source generator.
 
 ## Basic usage
 

@@ -32,12 +32,7 @@ public sealed class TelemetryPublishMiddleware(IInterBusDiagnostics diagnostics,
 
         await next(context, cancellationToken);
 
-        metrics.MessagesPublished.Add(1,
-            new TagList
-            {
-                { "messaging.system", "interbus" },
-                { "messaging.destination.name", destinationName },
-            });
+        metrics.RecordPublished(destinationName);
     }
 
     private Activity? StartActivity<T>(PublishContext<T> context, string? messageType, string destinationName)

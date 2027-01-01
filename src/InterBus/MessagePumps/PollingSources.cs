@@ -40,7 +40,8 @@ public interface ICallbackSource : IConsumerSource
     /// <param name="operationToken">Bounds the control operation. On failure, report fatal health if intake state is uncertain.</param>
     Task PauseAsync(CancellationToken operationToken);
     /// <summary>Restarts intake without registering duplicate callbacks.</summary>
-    /// <param name="operationToken">Bounds restart. On failure, report fatal health if intake state is uncertain.</param>
+    /// <param name="operationToken">Bounds restart. Propagate cancellation of this token to the caller, which supervises
+    /// control failures and terminal shutdown. Report independent fatal source failures through <see cref="IConsumerSource.Failure"/>.</param>
     Task ResumeAsync(CancellationToken operationToken);
 }
 

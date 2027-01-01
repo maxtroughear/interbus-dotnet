@@ -43,15 +43,17 @@ public sealed partial class PumpCircuitTests
     {
         var source = new ScopedSource();
         var first = new Delivery(1);
+        var next = new Delivery(2);
         source.Enqueue(first);
+        source.Enqueue(next);
         await using var test = new PumpTest(source, FailFirst);
         var release = test.Gate();
+        var breakStartedAtSettlement = false;
+        first.OnSettling = () => breakStartedAtSettlement = test.Clock.TimerCount == 1;
         first.SettlementGate = release.Task;
         await test.StartAsync();
         await first.Settling.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
-        await UntilAsync(() => test.Clock.TimerCount > 0);
-        var next = new Delivery(2);
-        source.Enqueue(next);
+        Assert.True(breakStartedAtSettlement);
         release.SetResult();
         await UntilAsync(() => first.Disposed);
         Assert.Equal(1, source.Calls);

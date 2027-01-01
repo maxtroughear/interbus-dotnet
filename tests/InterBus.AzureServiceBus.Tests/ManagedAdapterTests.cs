@@ -1,6 +1,7 @@
 using Azure.Messaging.ServiceBus;
 using InterBus.Consuming;
 using InterBus.Dispatching;
+using InterBus.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Azure.Messaging.ServiceBus.Administration;
 using InterBus.MessagePumps;
@@ -112,15 +113,40 @@ public class ManagedAdapterTests
     private sealed class FakeProcessor : ServiceBusProcessor
     {
         public int Starts;
+        public TaskCompletionSource Resuming { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool BlockResume;
         public Task Active = Task.CompletedTask;
         public bool Stopped;
         public CancellationTokenSource? SdkStop;
         public Task DeliverAsync(ProcessMessageEventArgs args) => OnProcessMessageAsync(args);
         public Task ReportAsync(ProcessErrorEventArgs args) => OnProcessErrorAsync(args);
-        public override Task StartProcessingAsync(CancellationToken cancellationToken = default) { Starts++; return Task.CompletedTask; }
+        public override Task StartProcessingAsync(CancellationToken cancellationToken = default)
+        {
+            if (++Starts == 1 || !BlockResume) return Task.CompletedTask;
+            Resuming.TrySetResult();
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        }
         public override async Task StopProcessingAsync(CancellationToken cancellationToken = default)
         { SdkStop?.Cancel(); await Active; Stopped = true; }
         public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CanceledResume_ReportsOnlyManualControlFailure(bool automatic)
+    {
+        var processor = new FakeProcessor { BlockResume = true };
+        await using var clients = new AzureServiceBusClientProvider(new FakeClient(processor), new FakeAdmin());
+        var descriptor = new ConsumerDescriptor(typeof(ManagedAdapterTests), new Uri("asbqueue://test"));
+        var source = new AzureServiceBusMessagePump(descriptor, clients,
+            new AzureServiceBusTransportOptions(), NullLogger<AzureServiceBusMessagePump>.Instance);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddInterBus(_ => { });
+        await using var provider = services.BuildServiceProvider();
+        await CallbackBreakerScenarios.CancelResumeAsync(provider.GetRequiredService<DeliveryProcessor>(), descriptor,
+            source, processor.Resuming.Task, automatic,
+            TestContext.CurrentContext.CancellationToken);
     }
     private sealed class FakeReceiver : ServiceBusReceiver
     {

@@ -37,7 +37,8 @@ internal sealed class PumpCircuitBreakerDispatchMiddleware(PumpCircuitBreakerOpt
             var window = _windows.GetValue(pump, _ => new());
             var failed = result.Kind != DispatchResultKind.Success && options.IsFailure(result);
             if (window.Record(failed, clock, options))
-                _ = Task.Run(() => PauseAsync(pump, window));
+                // Install a polling hold before returning from dispatch. Callback draining can finish asynchronously.
+                _ = PauseAsync(pump, window);
         }
         catch (Exception error)
         {

@@ -124,6 +124,7 @@ internal sealed class AzureServiceBusMessagePump(
             if (_processor is not null) await _processor.StartProcessingAsync(operationToken);
             if (_sessions is not null) await _sessions.StartProcessingAsync(operationToken);
         }
+        catch (OperationCanceledException) when (operationToken.IsCancellationRequested) { throw; }
         catch (Exception error) { _failure.TrySetResult(error); throw; }
     }
 

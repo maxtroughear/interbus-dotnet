@@ -226,4 +226,32 @@ public sealed partial class PumpCircuitTests
         await UntilAsync(() => second.Disposed);
         await UntilAsync(() => test.Clock.TimerCount > 0);
     }
+
+    [Theory]
+    [InlineData(-1, 0.5, true)]
+    [InlineData(0, 0.5, false)]
+    [InlineData(1, 0.5, false)]
+    [InlineData(-1, 0.51, false)]
+    public async Task SamplingWindow_ExpiresAtBoundaryAndOpensAtThreshold(int offsetTicks, double threshold, bool opens)
+    {
+        var first = new Delivery(1);
+        var second = new Delivery(2);
+        var source = new ScopedSource();
+        var duration = TimeSpan.FromSeconds(10);
+        await using var test = new PumpTest(source, FailFirst, options =>
+        {
+            options.MinimumThroughput = 2;
+            options.SamplingDuration = duration;
+            options.FailureThreshold = threshold;
+        });
+        await test.StartAsync();
+        source.Enqueue(first);
+        await UntilAsync(() => first.Disposed);
+
+        test.Clock.Advance(duration + TimeSpan.FromTicks(offsetTicks));
+        source.Enqueue(second);
+        await UntilAsync(() => second.Disposed);
+
+        Assert.Equal(opens ? 1 : 0, test.Clock.TimerCount);
+    }
 }

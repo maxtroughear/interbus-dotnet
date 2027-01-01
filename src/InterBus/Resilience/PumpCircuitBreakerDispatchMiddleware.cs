@@ -35,8 +35,9 @@ internal sealed class PumpCircuitBreakerDispatchMiddleware(PumpCircuitBreakerOpt
         try
         {
             var window = _windows.GetValue(pump, _ => new());
+            window.ClearOnStop(pump.Stopping);
             var failed = result.Kind != DispatchResultKind.Success && options.IsFailure(result);
-            if (window.Record(failed, clock, options))
+            if (window.Record(failed, clock, options, pump.Stopping))
                 // Install a polling hold before returning from dispatch. Callback draining can finish asynchronously.
                 _ = PauseAsync(pump, window);
         }
@@ -75,13 +76,20 @@ internal sealed class PumpCircuitBreakerDispatchMiddleware(PumpCircuitBreakerOpt
         private readonly object _gate = new();
         private readonly Queue<(long Timestamp, bool Failed)> _samples = new();
         private int _failures;
+        private int _stopRegistered;
         private bool _open;
 
-        public bool Record(bool failed, TimeProvider clock, PumpCircuitBreakerOptions options)
+        public void ClearOnStop(CancellationToken stopping)
+        {
+            if (Interlocked.Exchange(ref _stopRegistered, 1) == 0)
+                stopping.UnsafeRegister(static state => ((Window)state!).Clear(), this);
+        }
+
+        public bool Record(bool failed, TimeProvider clock, PumpCircuitBreakerOptions options, CancellationToken stopping)
         {
             lock (_gate)
             {
-                if (_open) return false;
+                if (_open || stopping.IsCancellationRequested) return false;
                 var now = clock.GetTimestamp();
                 while (_samples.TryPeek(out var sample) &&
                     clock.GetElapsedTime(sample.Timestamp, now) >= options.SamplingDuration)
@@ -100,5 +108,15 @@ internal sealed class PumpCircuitBreakerDispatchMiddleware(PumpCircuitBreakerOpt
         }
 
         public void Reset() { lock (_gate) _open = false; }
+
+        private void Clear()
+        {
+            lock (_gate)
+            {
+                _samples.Clear();
+                _samples.TrimExcess();
+                _failures = 0;
+            }
+        }
     }
 }

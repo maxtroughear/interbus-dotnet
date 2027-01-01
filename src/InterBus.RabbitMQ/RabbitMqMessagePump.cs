@@ -90,6 +90,7 @@ internal sealed class RabbitMqMessagePump(
     public async Task ResumeAsync(CancellationToken operationToken)
     {
         try { await SubscribeAsync(operationToken); }
+        catch (OperationCanceledException) when (operationToken.IsCancellationRequested) { throw; }
         catch (Exception error) { _failure.TrySetResult(error); throw; }
     }
 

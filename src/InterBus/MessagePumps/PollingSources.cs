@@ -8,9 +8,9 @@ public delegate Task DeliveryHandler(IDelivery delivery, CancellationToken proce
 /// <summary>Acquires independent deliveries using capacity reserved by the core. Calls may run concurrently.</summary>
 public interface IBufferedPollingSource : IConsumerSource
 {
-    /// <summary>Additional ownership slots beyond consumer concurrency.</summary>
+    /// <summary>Nonnegative additional ownership slots beyond consumer concurrency, read once after initialization.</summary>
     int PrefetchCount { get; }
-    /// <summary>Maximum deliveries requested by one iteration, greater than zero.</summary>
+    /// <summary>Positive maximum deliveries requested by one iteration, read once after initialization.</summary>
     int MaxBatchSize { get; }
     /// <summary>Performs one acquisition. Dispose every acquired delivery that was not transferred.</summary>
     /// <param name="batch">Iteration reservation; transfer never waits for processing.</param>
@@ -40,7 +40,8 @@ public interface ICallbackSource : IConsumerSource
     /// <param name="operationToken">Bounds the control operation. On failure, report fatal health if intake state is uncertain.</param>
     Task PauseAsync(CancellationToken operationToken);
     /// <summary>Restarts intake without registering duplicate callbacks.</summary>
-    /// <param name="operationToken">Bounds restart. On failure, report fatal health if intake state is uncertain.</param>
+    /// <param name="operationToken">Bounds restart. Propagate cancellation of this token to the caller, which supervises
+    /// control failures and terminal shutdown. Report independent fatal source failures through <see cref="IConsumerSource.Failure"/>.</param>
     Task ResumeAsync(CancellationToken operationToken);
 }
 

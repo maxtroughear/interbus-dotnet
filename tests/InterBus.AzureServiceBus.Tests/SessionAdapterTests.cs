@@ -153,6 +153,8 @@ public class SessionAdapterTests
     private sealed class SessionProcessor : ServiceBusSessionProcessor
     {
         public int Starts;
+        public TaskCompletionSource Resuming { get; } = Signal();
+        public bool BlockResume;
         public Task Active = Task.CompletedTask;
         public CancellationTokenSource? SdkStop;
         public Exception? StartFailure;
@@ -165,7 +167,14 @@ public class SessionAdapterTests
         { _mockClient = client; }
         public Task DeliverAsync(ProcessSessionMessageEventArgs args) => OnProcessSessionMessageAsync(args);
         public override Task StartProcessingAsync(CancellationToken cancellationToken = default)
-        { Starts++; return StartFailure is null ? Task.CompletedTask : Task.FromException(StartFailure); }
+        {
+            if (++Starts > 1 && BlockResume)
+            {
+                Resuming.TrySetResult();
+                return Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            return StartFailure is null ? Task.CompletedTask : Task.FromException(StartFailure);
+        }
         public override async Task StopProcessingAsync(CancellationToken cancellationToken = default)
         { SdkStop?.Cancel(); Stopping.TrySetResult(); await Active; }
         public override Task CloseAsync(CancellationToken cancellationToken = default)
@@ -174,6 +183,21 @@ public class SessionAdapterTests
             Closed = true;
             return _mockClient.DisposeAsync().AsTask();
         }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CanceledSessionResume_ReportsOnlyManualControlFailure(bool automatic)
+    {
+        var processor = new SessionProcessor { BlockResume = true };
+        await using var clients = new AzureServiceBusClientProvider(new Client(processor), new Admin());
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddInterBus(_ => { });
+        await using var provider = services.BuildServiceProvider();
+        await CallbackBreakerScenarios.CancelResumeAsync(provider.GetRequiredService<DeliveryProcessor>(), Descriptor(),
+            Source(clients), processor.Resuming.Task, automatic,
+            TestContext.CurrentContext.CancellationToken);
     }
     private sealed class Receiver : ServiceBusSessionReceiver
     {

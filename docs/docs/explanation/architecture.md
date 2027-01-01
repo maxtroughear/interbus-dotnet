@@ -54,6 +54,7 @@ This architecture allows swapping transports or infrastructure integrations with
 - **`InMemoryMessagePump`** — Scoped polling source that reads a queue and invokes processing within each iteration. The shared consumer runtime supervises it and controls concurrency.
 
 Read [How message pumps work](./message-pumps.md) for the shared runtime, transport execution models and delivery ownership.
+Read [Writing middleware](../how-to-guides/writing-middleware.md) for the dispatch, consume, publish, and send pipelines.
 
 ## Currently Supported Transports
 

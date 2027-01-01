@@ -9,6 +9,12 @@ public sealed class PumpController(IConsumerSourceFactory factory, DeliveryProce
     /// <summary>A snapshot retaining terminal states and failures for diagnostics.</summary>
     public IReadOnlyList<PumpLifetime> Pumps { get { lock (_pumps) return _pumps.ToArray(); } }
 
+    internal PumpLifetime? FindActivePump(ConsumerDescriptor consumer)
+    {
+        lock (_pumps)
+            return _pumps.Find(pump => pump.Consumer == consumer && !pump.Stopping.IsCancellationRequested);
+    }
+
     /// <summary>Creates and initializes a consumer runtime before returning.</summary>
     public async Task<PumpLifetime> CreatePumpAsync(ConsumerDescriptor consumer, CancellationToken cancellationToken = default)
     {

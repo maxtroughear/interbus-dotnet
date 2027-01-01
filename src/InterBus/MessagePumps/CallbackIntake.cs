@@ -1,13 +1,14 @@
 namespace InterBus.MessagePumps;
 
-internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
+internal sealed class CallbackIntake(ICallbackSource source)
 {
     private readonly SemaphoreSlim _control = new(1);
     private readonly TaskCompletionSource<Exception> _failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _stopping;
     private bool _started;
-    private bool _paused;
-    public Task Ready => source.Ready;
+    private readonly HashSet<object> _holds = new(ReferenceEqualityComparer.Instance);
+    private readonly TaskCompletionSource _startedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task Started => _startedSignal.Task;
     public Task<Exception> Failure
     {
         get
@@ -18,8 +19,6 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
         }
     }
     private async Task<Exception> ObserveFailureAsync(Task<Exception> health) => await await Task.WhenAny(health, _failure.Task);
-    public Task InitializeAsync(CancellationToken token) => source.InitializeAsync(token);
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     public Task StartAsync(DeliveryHandler process, CancellationToken processingToken, CancellationToken operationToken) =>
         ControlAsync(async () =>
@@ -27,24 +26,21 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
             if (_started) throw new InvalidOperationException("Callback intake already started");
             _started = true;
             await source.StartAsync(process, processingToken, operationToken);
+            _startedSignal.TrySetResult();
         }, operationToken, starting: true);
 
-    public Task PauseAsync(CancellationToken operationToken) =>
+    internal Task SetPausedAsync(object owner, bool paused, CancellationToken token, bool lifetimeControl = false) =>
         ControlAsync(async () =>
         {
             if (!_started) throw new InvalidOperationException("Callback intake has not started");
-            if (_paused) return;
-            await source.PauseAsync(operationToken);
-            _paused = true;
-        }, operationToken);
-    public Task ResumeAsync(CancellationToken operationToken) =>
-        ControlAsync(async () =>
-        {
-            if (!_started) throw new InvalidOperationException("Callback intake has not started");
-            if (!_paused) return;
-            await source.ResumeAsync(operationToken);
-            _paused = false;
-        }, operationToken);
+            var wasPaused = _holds.Count != 0;
+            if (paused) _holds.Add(owner);
+            else _holds.Remove(owner);
+            if (!wasPaused && _holds.Count != 0)
+                await source.PauseAsync(token);
+            else if (wasPaused && _holds.Count == 0)
+                await source.ResumeAsync(token);
+        }, token, expectedShutdownCancellation: lifetimeControl);
 
     internal void BeginStop() => Interlocked.Exchange(ref _stopping, 1);
 
@@ -56,7 +52,7 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
         finally { _control.Release(); }
     }
 
-    private async Task ControlAsync(Func<Task> action, CancellationToken token, bool starting = false)
+    private async Task ControlAsync(Func<Task> action, CancellationToken token, bool starting = false, bool expectedShutdownCancellation = false)
     {
         await _control.WaitAsync(token);
         try
@@ -64,11 +60,12 @@ internal sealed class CallbackIntake(ICallbackSource source) : ICallbackSource
             if (Volatile.Read(ref _stopping) != 0)
             {
                 token.ThrowIfCancellationRequested();
+                if (expectedShutdownCancellation) return;
                 throw new InvalidOperationException("Callback intake is stopping");
             }
             try { await action(); }
-            // The runtime follows canceled startup with terminal pause and drain
-            catch (OperationCanceledException) when (starting && token.IsCancellationRequested) { throw; }
+            // Terminal stop follows canceled startup or lifetime-owned control with pause and drain
+            catch (OperationCanceledException) when ((starting || expectedShutdownCancellation) && token.IsCancellationRequested) { throw; }
             catch (Exception error) { _failure.TrySetResult(error); throw; }
         }
         finally { _control.Release(); }

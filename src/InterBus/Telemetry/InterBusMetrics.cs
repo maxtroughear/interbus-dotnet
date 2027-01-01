@@ -77,6 +77,13 @@ public sealed class InterBusMetrics : IDisposable
             description: "Duration of InterBus request/reply exchanges in seconds.");
     }
 
+    public void RecordPublished(string destinationName) =>
+        MessagesPublished.Add(1, new TagList
+        {
+            { "messaging.system", "interbus" },
+            { "messaging.destination.name", destinationName },
+        });
+
     /// <summary>
     /// Increments the <c>interbus.messages.consumed</c> counter.
     /// Called by <see cref="TelemetryDispatchMiddleware"/> after the dispatch pipeline completes successfully.

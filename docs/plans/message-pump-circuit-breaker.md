@@ -1,6 +1,8 @@
 # Message pump circuit breaker proposal
 
-Status: feature proposal for [issue 210](https://github.com/maxtroughear/interbus-dotnet/issues/210). The [pump core refactor](message-pump-core-refactor.md) is implemented and its ownership, concurrency and ordinary callback controls have been validated. Circuit admission, structured outcomes and bounded callback probes remain to be implemented.
+PR #297 implements the consumption-driven subset described in the [message pump reference](../docs/reference/message-pumps.md#consumption-circuit-breaker). Transport sampling, settlement-aware recovery, and bounded half-open probes are deferred.
+
+Status: original feature proposal for [issue 210](https://github.com/maxtroughear/interbus-dotnet/issues/210). The [pump core refactor](message-pump-core-refactor.md) is implemented and its ownership, concurrency and ordinary callback controls have been validated. Circuit admission, structured outcomes and bounded callback probes remain to be implemented.
 
 ## Outcome and scope
 

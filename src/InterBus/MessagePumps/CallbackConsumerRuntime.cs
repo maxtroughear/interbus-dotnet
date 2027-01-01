@@ -13,7 +13,7 @@ internal sealed class CallbackConsumerRuntime(ConsumerDescriptor descriptor, ICa
     internal override Task WaitUntilStartedAsync(CancellationToken token) => _intake.Started.WaitAsync(token);
     internal override void BeginStop() => _intake.BeginStop();
 
-    public override async Task RunAsync(CancellationToken intakeToken, CancellationToken processingToken)
+    private protected override async Task RunCoreAsync(CancellationToken intakeToken, CancellationToken processingToken)
     {
         using var intake = CancellationTokenSource.CreateLinkedTokenSource(intakeToken);
         await ObserveSourceAsync(RunCallbacksAsync(), _intake.Failure, intake);

@@ -5,7 +5,7 @@ namespace InterBus.MessagePumps;
 internal sealed class ScopedConsumerRuntime(ConsumerDescriptor descriptor, IScopedPollingSource source,
     DeliveryProcessor processor, Action<Exception>? reportFailure) : PollingConsumerRuntime(reportFailure)
 {
-    public override async Task RunAsync(CancellationToken intakeToken, CancellationToken processingToken)
+    private protected override async Task RunCoreAsync(CancellationToken intakeToken, CancellationToken processingToken)
     {
         using var intake = CancellationTokenSource.CreateLinkedTokenSource(intakeToken);
         var run = RunWorkersAsync(descriptor.ConcurrencyCount, token => PollAsync(source, async () =>

@@ -6,35 +6,67 @@ using Microsoft.Extensions.Logging;
 
 namespace InterBus.Resilience;
 
-internal sealed class PumpCircuitBreaker(PumpCircuitBreakerOptions options, TimeProvider clock,
-    PumpController controller, ILogger<PumpCircuitBreaker> logger) : IDispatchOutcomeObserver
+internal sealed class PumpCircuitBreakerDispatchMiddleware(PumpCircuitBreakerOptions options, TimeProvider clock,
+    PumpController? controller, ILogger<PumpCircuitBreakerDispatchMiddleware> logger) : IDispatchMiddleware
 {
     private readonly ConditionalWeakTable<PumpLifetime, Window> _windows = new();
 
-    public void Observe(ConsumerDescriptor consumer, DispatchResult result)
+    public async Task InvokeAsync(DispatchContext context, Func<DispatchContext, CancellationToken, Task> next,
+        CancellationToken cancellationToken)
     {
-        var pump = controller.FindActivePump(consumer);
+        try
+        {
+            await next(context, cancellationToken);
+        }
+        catch (Exception error)
+        {
+            if (!cancellationToken.IsCancellationRequested) RecordOutcome(context.Descriptor, DispatchResult.Release(error));
+            throw;
+        }
+
+        if (!cancellationToken.IsCancellationRequested) RecordOutcome(context.Descriptor, context.Result);
+    }
+
+    private void RecordOutcome(ConsumerDescriptor consumer, DispatchResult result)
+    {
+        var pump = controller?.FindActivePump(consumer);
         if (pump is null) return;
 
-        var window = _windows.GetValue(pump, _ => new());
-        var failed = result.Kind != DispatchResultKind.Success && options.IsFailure(result);
-        if (window.Record(failed, clock, options))
-            _ = Task.Run(() => PauseAsync(pump, window));
+        try
+        {
+            var window = _windows.GetValue(pump, _ => new());
+            var failed = result.Kind != DispatchResultKind.Success && options.IsFailure(result);
+            if (window.Record(failed, clock, options))
+                _ = Task.Run(() => PauseAsync(pump, window));
+        }
+        catch (Exception error)
+        {
+            logger.LogError(error, "InterBus: unable to sample dispatch result for {Consumer}", consumer.ConsumerType);
+        }
     }
 
     private async Task PauseAsync(PumpLifetime pump, Window window)
     {
         try
         {
-            await using var hold = await pump.AcquirePauseAsync();
-            await Task.Delay(options.BreakDuration, clock, pump.Stopping);
+            IAsyncDisposable? hold = null;
+            try
+            {
+                hold = await pump.AcquirePauseAsync();
+                await Task.Delay(options.BreakDuration, clock, pump.Stopping);
+            }
+            finally
+            {
+                // Resuming intake can synchronously produce the next outcome.
+                window.Reset();
+                if (hold is not null) await hold.DisposeAsync();
+            }
         }
         catch (OperationCanceledException) when (pump.Stopping.IsCancellationRequested) { }
         catch (Exception error)
         {
             logger.LogError(error, "InterBus: unable to control intake for {Consumer}", pump.Consumer.ConsumerType);
         }
-        finally { window.Reset(); }
     }
 
     private sealed class Window

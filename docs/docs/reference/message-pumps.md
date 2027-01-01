@@ -51,13 +51,13 @@ In-memory shutdown finishes the active delivery attempt. A released envelope ret
 
 Register one `IConsumerSourceFactory` through the transport extension. The factory constructs an uninitialized adapter per consumer; the lifetime initializes and disposes it once. Do not register adapters as shared singletons, or register transport-specific runners. `AddInterBus` automatically selects execution from exactly one interface:
 
-- `IBufferedPollingSource`: expose `PrefetchCount` and positive `MaxBatchSize`, then perform one receive in `ReceiveOnceAsync`. Use `batch.Capacity` as the request bound. `batch.Transfer(delivery)` synchronously transfers ownership to core processing. Dispose untransferred deliveries on every failure path. Start renewal as soon as deliveries are acquired
+- `IBufferedPollingSource`: expose nonnegative `PrefetchCount` and positive `MaxBatchSize`. Core snapshots both after initialization for the run. Perform one receive in `ReceiveOnceAsync`. Use `batch.Capacity` as the request bound. `batch.Transfer(delivery)` synchronously transfers ownership to core processing. Dispose untransferred deliveries on every failure path. Start renewal as soon as deliveries are acquired
 - `IScopedPollingSource`: perform one claim and invoke and await `process` at most once in `ProcessOnceAsync`, then close the surrounding scope. Core disposes the delivery; the adapter disposes connections and transactions. Keep ambient transaction state in the same async flow as processing
 - `ICallbackSource`: install callbacks once in `StartAsync`, stop new intake in `PauseAsync`, and restore intake in `ResumeAsync` without reinstalling callbacks. Pause must account for scheduled callbacks and retain settlement resources. Processing tokens belong to accepted work; operation tokens only bound SDK controls
 
 Both polling interfaces permit concurrent calls on one adapter. Keep per-delivery resources local. Return `PollResult(true)` whenever acquisition found a delivery, regardless of its settlement outcome. For empty polls, return `PollResult(false, deferredWait)` after releasing acquisition resources. Core releases unused reservations before invoking that wait. `IdleWait` also supports pacing after found work: transactional PostgreSQL returns `FoundWork = true` with a deferred wait after release, dead-letter or unsuccessful settlement, preserving its notification/fallback pacing after transaction disposal. PostgreSQL waits retain the pre-query notification version; in-memory waits observe readability without removing messages.
 
-The core starts `PumpCount` buffered workers or `ConcurrencyCount` scoped workers. Scoped sources bypass buffered ordering chains and invoke processing within their acquisition scope.
+The core starts `PumpCount` buffered workers or `ConcurrencyCount` scoped workers. Scoped sources bypass buffered ordering chains and invoke processing within their acquisition scope. Each `ConsumerRuntime` can be run once. A second `RunAsync` call faults without affecting the existing run.
 
 Implement optional `IPollingRetryPolicy.GetRetryDelay(error, attempt)` to classify acquisition errors. A null delay is terminal. Core owns scheduling, releases reservations before delays, and resets attempts after successful acquisitions including empty responses. After a scoped adapter invokes `process`, any iteration failure is terminal to that runtime and cannot trigger acquisition replay. Initialization retries and listener reconnection remain separate. SDK retries can delay cancellation of an intake operation.
 
@@ -70,7 +70,7 @@ Implement optional `IPollingRetryPolicy.GetRetryDelay(error, attempt)` to classi
 
 ## Consumption circuit breaker
 
-Enable the breaker on a consumer to pause its pump when final dispatch outcomes
+Enable the breaker on a consumer to pause its pump when sampled dispatch outcomes
 cross a failure threshold.
 
 ```csharp
@@ -83,10 +83,14 @@ consumer.UsePumpCircuitBreaker(options =>
 });
 ```
 
-The breaker samples the final outcome returned by dispatch, including the effect
-of retries and other middleware. By default, a non-successful outcome with an
-exception counts as a failure. Decode errors and canceled processing are excluded.
-Settlement and transport failures keep their existing behavior.
+The breaker is dispatch middleware. Telemetry stays outermost, and consumer
+middleware wraps dispatch in registration order. Register the breaker before
+retry or recovery middleware if it should sample their resulting disposition.
+The breaker counts an exception that escapes the middleware it wraps as a
+release for sampling and lets the exception propagate. By default, a
+non-successful outcome with an exception counts as a failure. Decode errors
+and canceled processing are excluded. Settlement and transport failures keep
+their existing behavior. Keep `IsFailure` quick because it runs before settlement.
 
 The breaker pauses new intake through the pump's controls. Deliveries and receive
 operations already in progress can finish. Once the pause is in effect, the break
@@ -95,11 +99,9 @@ finish draining before their pause completes. A manual pause continues to hold
 intake until the operator calls `PumpLifetime.ResumeAsync`. Shutdown cancels
 automatic recovery. Each pump lifetime has its own circuit window.
 
-Register additional final-outcome observers with
-`consumer.ObserveDispatchOutcomes<TObserver>()`. Observers run in the dispatch
-scope after middleware and before settlement. A component that needs to hold
-intake can call `PumpLifetime.AcquirePauseAsync()` outside dispatch and dispose
-the returned lease to release its hold. Intake resumes when all holds clear.
+A component that needs to hold intake can call `PumpLifetime.AcquirePauseAsync()`
+outside dispatch and dispose the returned lease to release its hold. Intake
+resumes when all holds clear.
 
 Use either `UsePumpCircuitBreaker` or `UseCircuitBreakerMiddleware` on a given
 consumer. Replace the dispatch-only middleware when migrating to intake pausing.

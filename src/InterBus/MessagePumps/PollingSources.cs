@@ -8,9 +8,9 @@ public delegate Task DeliveryHandler(IDelivery delivery, CancellationToken proce
 /// <summary>Acquires independent deliveries using capacity reserved by the core. Calls may run concurrently.</summary>
 public interface IBufferedPollingSource : IConsumerSource
 {
-    /// <summary>Additional ownership slots beyond consumer concurrency.</summary>
+    /// <summary>Nonnegative additional ownership slots beyond consumer concurrency, read once after initialization.</summary>
     int PrefetchCount { get; }
-    /// <summary>Maximum deliveries requested by one iteration, greater than zero.</summary>
+    /// <summary>Positive maximum deliveries requested by one iteration, read once after initialization.</summary>
     int MaxBatchSize { get; }
     /// <summary>Performs one acquisition. Dispose every acquired delivery that was not transferred.</summary>
     /// <param name="batch">Iteration reservation; transfer never waits for processing.</param>

@@ -32,27 +32,25 @@ public sealed partial class PumpCircuitTests
         private readonly PumpController _controller;
         private readonly List<TaskCompletionSource> _gates = [];
         public ManualClock Clock { get; } = new();
-        public OutcomeLog Outcomes => _provider.GetRequiredService<OutcomeLog>();
         public PumpLifetime Lifetime => _controller.Pumps.Single();
         public PumpTest(IConsumerSource source, Func<DispatchContext, CancellationToken, Task>? dispatch = null,
-            Action<PumpCircuitBreakerOptions>? configure = null, bool recoverInMiddleware = false, bool addObservers = false)
+            Action<PumpCircuitBreakerOptions>? configure = null, Action<ConsumerBuilder>? beforeBreaker = null,
+            Action<ConsumerBuilder>? afterBreaker = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            services.AddSingleton(new OutcomeLog());
             services.AddSingleton<TimeProvider>(Clock);
             services.AddSingleton<IConsumerSourceFactory>(new Factory(source));
             services.AddInterBus(bus => bus.RegisterConsumer<TestConsumer>(consumer =>
             {
+                beforeBreaker?.Invoke(consumer);
                 consumer.UsePumpCircuitBreaker(options =>
                 {
                     options.MinimumThroughput = 1;
                     options.BreakDuration = TimeSpan.FromSeconds(5);
                     configure?.Invoke(options);
                 });
-                if (recoverInMiddleware) consumer.UseDispatchMiddleware<RecoveringMiddleware>();
-                if (addObservers) consumer.ObserveDispatchOutcomes<ThrowingObserver>()
-                    .ObserveDispatchOutcomes<RecordingObserver>();
+                afterBreaker?.Invoke(consumer);
                 consumer.Dispatch((context, _, _, token) => dispatch?.Invoke(context, token) ?? Task.CompletedTask);
             }));
             _provider = services.BuildServiceProvider();
@@ -131,16 +129,23 @@ public sealed partial class PumpCircuitTests
         public DeliveryHandler? Handler;
         public Task Active = Task.CompletedTask;
         public TaskCompletionSource Pausing = Signal();
+        public Delivery? DeliveryOnResume;
+        public int Pauses;
         public int Resumes;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
         public Task StartAsync(DeliveryHandler handler, CancellationToken processing, CancellationToken operation)
         { Handler = handler; return Task.CompletedTask; }
         public async Task PauseAsync(CancellationToken token)
         {
+            Interlocked.Increment(ref Pauses);
             Pausing.TrySetResult();
             await Active.WaitAsync(token);
         }
-        public Task ResumeAsync(CancellationToken token) { Interlocked.Increment(ref Resumes); return Task.CompletedTask; }
+        public Task ResumeAsync(CancellationToken token)
+        {
+            Interlocked.Increment(ref Resumes);
+            return DeliveryOnResume is { } delivery ? Handler!(delivery, token) : Task.CompletedTask;
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 

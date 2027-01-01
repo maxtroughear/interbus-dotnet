@@ -12,6 +12,7 @@ namespace InterBus;
 public static class PumpCircuitBreakerInterBusBuilderExtensions
 {
     /// <summary>Enables consumption-driven intake pausing for this consumer.</summary>
+    /// <remarks>Register before retry or recovery dispatch middleware to sample the outcome it produces.</remarks>
     /// <param name="builder">Consumer to configure.</param>
     /// <param name="configure">Optional policy settings.</param>
     /// <returns>The consumer builder.</returns>
@@ -26,9 +27,9 @@ public static class PumpCircuitBreakerInterBusBuilderExtensions
             throw new InvalidOperationException("A pump circuit breaker is already configured for this consumer");
         var key = builder.Descriptor.ConsumerType;
         builder.Services.TryAddSingleton<TimeProvider>(TimeProvider.System);
-        builder.Services.AddKeyedSingleton<IDispatchOutcomeObserver>(key, (services, _) =>
-            new PumpCircuitBreaker(services.GetRequiredKeyedService<PumpCircuitBreakerOptions>(key), services.GetRequiredService<TimeProvider>(),
-                services.GetRequiredService<PumpController>(), services.GetRequiredService<ILogger<PumpCircuitBreaker>>()));
+        builder.Services.AddKeyedSingleton<IDispatchMiddleware>(key, (services, _) =>
+            new PumpCircuitBreakerDispatchMiddleware(options, services.GetRequiredService<TimeProvider>(),
+                services.GetService<PumpController>(), services.GetRequiredService<ILogger<PumpCircuitBreakerDispatchMiddleware>>()));
         builder.Services.AddKeyedSingleton<PumpCircuitBreakerOptions>(key, options);
         return builder;
     }

@@ -5,18 +5,14 @@ namespace InterBus.MessagePumps;
 internal sealed class BufferedConsumerRuntime(ConsumerDescriptor descriptor, IBufferedPollingSource source,
     DeliveryProcessor processor, Action<Exception>? reportFailure) : PollingConsumerRuntime(reportFailure)
 {
-    private readonly int _capacity = GetCapacity(descriptor, source);
-
-    private static int GetCapacity(ConsumerDescriptor descriptor, IBufferedPollingSource source)
+    private protected override async Task RunCoreAsync(CancellationToken intakeToken, CancellationToken processingToken)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(source.PrefetchCount);
-        ArgumentOutOfRangeException.ThrowIfLessThan(source.MaxBatchSize, 1);
-        return checked(descriptor.ConcurrencyCount + source.PrefetchCount);
-    }
+        var prefetchCount = source.PrefetchCount;
+        var maxBatchSize = source.MaxBatchSize;
+        ArgumentOutOfRangeException.ThrowIfNegative(prefetchCount);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxBatchSize, 1);
 
-    public override async Task RunAsync(CancellationToken intakeToken, CancellationToken processingToken)
-    {
-        var sink = new DeliverySink(_capacity);
+        var sink = new DeliverySink(checked(descriptor.ConcurrencyCount + prefetchCount));
         using var intake = CancellationTokenSource.CreateLinkedTokenSource(intakeToken);
         using var concurrency = new SemaphoreSlim(descriptor.ConcurrencyCount);
         var producers = Enumerable.Range(0, descriptor.PumpCount).Select(_ => ProduceAsync()).ToArray();
@@ -35,7 +31,7 @@ internal sealed class BufferedConsumerRuntime(ConsumerDescriptor descriptor, IBu
                 {
                     var reservations = new List<DeliverySink.Reservation> { await sink.ReserveAsync(intake.Token) };
                     using var batch = new ReceiveBatch(reservations);
-                    while (reservations.Count < source.MaxBatchSize && sink.TryReserve() is { } extra)
+                    while (reservations.Count < maxBatchSize && sink.TryReserve() is { } extra)
                         reservations.Add(extra);
                     if (Intake.IsPaused) return null;
                     return await source.ReceiveOnceAsync(batch, intake.Token);

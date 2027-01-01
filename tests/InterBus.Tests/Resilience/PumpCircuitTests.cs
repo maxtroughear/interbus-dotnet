@@ -1,6 +1,5 @@
 using InterBus.Dispatching;
 using InterBus.Consuming;
-using System.Collections.Concurrent;
 using InterBus.MessagePumps;
 using Xunit;
 
@@ -65,16 +64,19 @@ public sealed partial class PumpCircuitTests
     [Fact]
     public async Task CallbackRecovery_PreservesManualPause()
     {
-        var source = new CallbackSource();
+        var active = Signal();
+        var source = new CallbackSource { Active = active.Task };
         await using var test = new PumpTest(source, FailFirst);
         var release = test.Gate();
         var delivery = new Delivery(1) { SettlementGate = release.Task };
         await test.StartAsync();
-        source.Active = source.Handler!(delivery, Token);
+        var processing = source.Handler!(delivery, Token);
         await source.Pausing.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
         Assert.False(delivery.Disposed);
         var manualPause = test.Lifetime.PauseAsync(Token);
         release.SetResult();
+        try { await processing.WaitAsync(TimeSpan.FromSeconds(5), Token); }
+        finally { active.TrySetResult(); }
         await manualPause.WaitAsync(TimeSpan.FromSeconds(5), Token);
         await test.AdvanceBreakAsync();
         await UntilAsync(() => test.Clock.TimerCount == 0);
@@ -85,18 +87,37 @@ public sealed partial class PumpCircuitTests
     }
 
     [Fact]
+    public async Task CallbackFailureDuringResume_ReopensCircuit()
+    {
+        var resumedDelivery = new Delivery(1);
+        var source = new CallbackSource { DeliveryOnResume = resumedDelivery };
+        await using var test = new PumpTest(source, FailFirst);
+        await test.StartAsync();
+        await source.Handler!(new Delivery(1), Token);
+
+        await test.AdvanceBreakAsync();
+
+        await UntilAsync(() => Volatile.Read(ref source.Pauses) == 2);
+        Assert.True(resumedDelivery.Disposed);
+        Assert.Equal(1, source.Resumes);
+    }
+
+    [Fact]
     public async Task StopDuringAutomaticCallbackPause_DrainsWithoutFaultingOrResuming()
     {
-        var source = new CallbackSource();
+        var active = Signal();
+        var source = new CallbackSource { Active = active.Task };
         await using var test = new PumpTest(source, FailFirst);
         var release = test.Gate();
         var delivery = new Delivery(1) { SettlementGate = release.Task };
         await test.StartAsync();
-        source.Active = source.Handler!(delivery, Token);
+        var processing = source.Handler!(delivery, Token);
         await source.Pausing.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
         var stopping = test.Lifetime.StopAsync(Token);
         Assert.False(delivery.Disposed);
         release.SetResult();
+        try { await processing.WaitAsync(TimeSpan.FromSeconds(5), Token); }
+        finally { active.TrySetResult(); }
         await stopping.WaitAsync(TimeSpan.FromSeconds(5), Token);
         test.Clock.Advance(TimeSpan.FromMinutes(1));
         Assert.True(delivery.Disposed);
@@ -118,15 +139,20 @@ public sealed partial class PumpCircuitTests
         Assert.Equal(1, unsettled.Settlements);
     }
 
-    [Fact]
-    public async Task DispatchRecoveredByMiddleware_OnlySamplesFinalOutcome()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecoveryMiddleware_AffectsSampleAccordingToRegistrationOrder(bool breakerFirst)
     {
         var delivery = new Delivery(1);
-        await using var test = new PumpTest(new BufferedSource(delivery), FailFirst, recoverInMiddleware: true);
+        Action<ConsumerBuilder> recover = consumer => consumer.UseDispatchMiddleware<RecoveringMiddleware>();
+        await using var test = new PumpTest(new BufferedSource(delivery), FailFirst,
+            beforeBreaker: breakerFirst ? null : recover, afterBreaker: breakerFirst ? recover : null);
         await test.StartAsync();
         await UntilAsync(() => delivery.Disposed);
-        Assert.Equal(DispatchResultKind.Success, delivery.Result!.Kind);
-        Assert.Equal(0, test.Clock.TimerCount);
+        Assert.Same(DispatchResult.Success, delivery.Result);
+        if (breakerFirst) Assert.Equal(0, test.Clock.TimerCount);
+        else await UntilAsync(() => test.Clock.TimerCount > 0);
     }
 
     public sealed class RecoveringMiddleware : IDispatchMiddleware
@@ -139,16 +165,35 @@ public sealed partial class PumpCircuitTests
         }
     }
 
-    [Fact]
-    public async Task RegisteredObservers_ReceiveFinalOutcomeAndAreIsolated()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EscapingMiddlewareFailure_PreservesOriginalError(bool classifierThrows)
     {
         var delivery = new Delivery(1);
-        await using var test = new PumpTest(new BufferedSource(delivery), FailFirst,
-            recoverInMiddleware: true, addObservers: true);
+        DispatchResult? sampled = null;
+        await using var test = new PumpTest(new BufferedSource(delivery), configure: options =>
+        {
+            options.IsFailure = result =>
+            {
+                sampled = result;
+                if (classifierThrows) throw new InvalidOperationException("Classifier failed");
+                return true;
+            };
+        }, afterBreaker: consumer => consumer.UseDispatchMiddleware<ThrowingMiddleware>());
         await test.StartAsync();
         await UntilAsync(() => delivery.Disposed);
-        Assert.Same(DispatchResult.Success, Assert.Single(test.Outcomes.Results));
-        Assert.Same(DispatchResult.Success, delivery.Result);
+        Assert.Equal(DispatchResultKind.Release, delivery.Result!.Kind);
+        Assert.IsType<TimeoutException>(delivery.Result.Exception);
+        Assert.Same(delivery.Result.Exception, sampled?.Exception);
+        if (classifierThrows) Assert.Equal(0, test.Clock.TimerCount);
+        else await UntilAsync(() => test.Clock.TimerCount > 0);
+    }
+
+    public sealed class ThrowingMiddleware : IDispatchMiddleware
+    {
+        public Task InvokeAsync(DispatchContext context, Func<DispatchContext, CancellationToken, Task> next,
+            CancellationToken cancellationToken) => throw new TimeoutException();
     }
 
     [Fact]
@@ -163,21 +208,6 @@ public sealed partial class PumpCircuitTests
         Assert.Equal(0, source.Resumes);
         await second.DisposeAsync();
         Assert.Equal(1, source.Resumes);
-    }
-
-    public sealed class OutcomeLog
-    {
-        public ConcurrentQueue<DispatchResult> Results { get; } = new();
-    }
-
-    public sealed class RecordingObserver(OutcomeLog log) : IDispatchOutcomeObserver
-    {
-        public void Observe(ConsumerDescriptor consumer, DispatchResult result) => log.Results.Enqueue(result);
-    }
-
-    public sealed class ThrowingObserver : IDispatchOutcomeObserver
-    {
-        public void Observe(ConsumerDescriptor consumer, DispatchResult result) => throw new InvalidOperationException();
     }
 
     [Fact]

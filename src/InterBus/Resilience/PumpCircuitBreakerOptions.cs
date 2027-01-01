@@ -2,7 +2,7 @@ using InterBus.Dispatching;
 
 namespace InterBus.Resilience;
 
-/// <summary>Configures a consumer's intake circuit using final dispatch outcomes.</summary>
+/// <summary>Configures a consumer's intake circuit using outcomes from the dispatch middleware it wraps.</summary>
 public sealed class PumpCircuitBreakerOptions
 {
     /// <summary>The window used to measure dispatch outcomes. Defaults to 30 seconds.</summary>
@@ -18,6 +18,7 @@ public sealed class PumpCircuitBreakerOptions
     public TimeSpan BreakDuration { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Classifies non-successful dispatch outcomes. By default, dispositions with an exception count as failures.</summary>
+    /// <remarks>Called synchronously before settlement. The classifier should return promptly and may be invoked concurrently.</remarks>
     public Func<DispatchResult, bool> IsFailure { get; set; } = result => result.Exception is not null;
 
     internal void Validate()

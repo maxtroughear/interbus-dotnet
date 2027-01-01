@@ -9,6 +9,51 @@ namespace InterBus.Tests;
 
 public class MessagePumpRuntimeTests
 {
+    [Fact]
+    public async Task DuplicateCallbackRun_LeavesFirstRunActive()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var (services, descriptor) = Create((_, _, _, _) => Task.CompletedTask);
+        await using var provider = services.BuildServiceProvider();
+        await using var source = new ManagedSource();
+        using var intake = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var runtime = ConsumerRuntime.Create(descriptor, source, provider.GetRequiredService<DeliveryProcessor>());
+        var first = runtime.RunAsync(intake.Token, token);
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.RunAsync(intake.Token, token));
+            Assert.False(first.IsCompleted);
+            Assert.Equal(0, source.Pauses);
+        }
+        finally
+        {
+            await intake.CancelAsync();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        Assert.Equal(1, source.Pauses);
+    }
+
+    [Theory]
+    [InlineData(4, 2, 2)]
+    [InlineData(2, 10, 3)]
+    public async Task BufferedRun_UsesLimitsSetDuringInitialization(int prefetch, int maxBatchSize, int expectedBatchSize)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var batchSize = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new PollingSource(async (batch, intake) =>
+        {
+            batchSize.TrySetResult(batch.Capacity);
+            await Task.Delay(Timeout.Infinite, intake);
+            return new PollResult(false);
+        }) { MaxBatchSize = 1, InitializedLimits = (prefetch, maxBatchSize) };
+        var (services, descriptor) = Create((_, _, _, _) => Task.CompletedTask);
+        await using var provider = services.BuildServiceProvider();
+        await using var lifetime = new PumpLifetime(descriptor, source, provider.GetRequiredService<DeliveryProcessor>());
+        await lifetime.StartAsync(token);
+        Assert.Equal(expectedBatchSize, await batchSize.Task.WaitAsync(TimeSpan.FromSeconds(5), token));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -393,12 +438,17 @@ public class MessagePumpRuntimeTests
 
     private sealed class PollingSource(Func<ReceiveBatch, CancellationToken, Task<PollResult>> receive) : IBufferedPollingSource, IPollingRetryPolicy
     {
-        public int PrefetchCount { get; init; }
-        public int MaxBatchSize => 10;
+        public int PrefetchCount { get; set; }
+        public int MaxBatchSize { get; set; } = 10;
+        public (int Prefetch, int MaxBatchSize)? InitializedLimits { get; init; }
         public Func<Exception, int, TimeSpan?>? Retry { get; init; }
         public TimeSpan? GetRetryDelay(Exception error, int attempt) => Retry?.Invoke(error, attempt);
         public Task<PollResult> ReceiveOnceAsync(ReceiveBatch batch, CancellationToken token) => receive(batch, token);
-        public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
+        public Task InitializeAsync(CancellationToken token)
+        {
+            if (InitializedLimits is { } limits) (PrefetchCount, MaxBatchSize) = limits;
+            return Task.CompletedTask;
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -493,7 +543,8 @@ public class MessagePumpRuntimeTests
     }
     private sealed class ManagedSource : ICallbackSource
     {
-        public Task PauseAsync(CancellationToken token) => Task.CompletedTask;
+        public int Pauses;
+        public Task PauseAsync(CancellationToken token) { Interlocked.Increment(ref Pauses); return Task.CompletedTask; }
         public Task ResumeAsync(CancellationToken token) => Task.CompletedTask;
         public Delivery Delivery { get; } = new();
         public Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;

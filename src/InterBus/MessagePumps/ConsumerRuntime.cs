@@ -5,6 +5,8 @@ namespace InterBus.MessagePumps;
 /// <summary>Executes one initialized consumer source. The caller owns source initialization and disposal.</summary>
 public abstract class ConsumerRuntime
 {
+    private int _started;
+
     private protected ConsumerRuntime(Action<Exception>? reportFailure) => ReportFailure = reportFailure;
 
     private protected Action<Exception>? ReportFailure { get; }
@@ -36,9 +38,19 @@ public abstract class ConsumerRuntime
     }
 
     /// <summary>Runs intake until canceled, then drains accepted work.</summary>
+    /// <remarks>Each runtime can run once. Additional calls fail without affecting the active run.</remarks>
     /// <param name="intakeToken">Cancels acquisition and intake waits.</param>
     /// <param name="processingToken">Cancels processing when the drain deadline expires.</param>
-    public abstract Task RunAsync(CancellationToken intakeToken, CancellationToken processingToken);
+    /// <returns>A task that completes after draining or faults if the runtime fails or has already been run.</returns>
+    public Task RunAsync(CancellationToken intakeToken, CancellationToken processingToken)
+    {
+        if (Interlocked.Exchange(ref _started, 1) != 0)
+            return Task.FromException(new InvalidOperationException("Consumer runtime can only be run once"));
+
+        return RunCoreAsync(intakeToken, processingToken);
+    }
+
+    private protected abstract Task RunCoreAsync(CancellationToken intakeToken, CancellationToken processingToken);
 
     internal abstract Task SetPausedAsync(object owner, bool paused, CancellationToken token, bool lifetimeControl);
     internal virtual Task WaitUntilStartedAsync(CancellationToken token) => Task.CompletedTask;

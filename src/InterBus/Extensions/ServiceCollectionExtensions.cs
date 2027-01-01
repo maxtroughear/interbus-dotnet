@@ -59,8 +59,6 @@ public static class ServiceCollectionExtensions
             services.AddKeyedScoped<IPublishMiddleware, TelemetryPublishMiddleware>(InterBusConstants.BusContext);
 
             configure(builder);
-            foreach (var consumer in options.Consumers)
-                PumpCircuitBreakerInterBusBuilderExtensions.ValidateConfiguration(services, consumer);
 
             if (services.Any(service => service.ServiceType == typeof(IConsumerSourceFactory)))
             {

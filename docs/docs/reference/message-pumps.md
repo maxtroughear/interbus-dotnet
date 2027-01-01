@@ -103,5 +103,8 @@ A component that needs to hold intake can call `PumpLifetime.AcquirePauseAsync()
 outside dispatch and dispose the returned lease to release its hold. Intake
 resumes when all holds clear.
 
-Use either `UsePumpCircuitBreaker` or `UseCircuitBreakerMiddleware` on a given
-consumer. Replace the dispatch-only middleware when migrating to intake pausing.
+`UseCircuitBreakerMiddleware` can run on the same consumer. When its circuit is
+open, it releases deliveries that have already reached dispatch. If the pump
+breaker wraps it, those releases count toward the pump breaker's threshold by
+default. If the dispatch-only breaker wraps the pump breaker, its short-circuit
+skips pump sampling for that attempt. See [middleware order](../how-to-guides/using-middleware.md#registration-order).

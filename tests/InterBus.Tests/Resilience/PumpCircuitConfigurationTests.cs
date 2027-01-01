@@ -12,34 +12,25 @@ public sealed class PumpCircuitConfigurationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void ConflictingMiddleware_IsRejectedInEitherOrder(bool pumpFirst)
-    {
-        var builder = new ConsumerBuilder(new ConsumerDescriptor(typeof(PumpCircuitTests), new Uri("memory://test")), new ServiceCollection());
-        if (pumpFirst)
-        {
-            builder.UsePumpCircuitBreaker();
-            Assert.Throws<InvalidOperationException>(() => builder.UseCircuitBreakerMiddleware());
-        }
-        else
-        {
-            builder.UseCircuitBreakerMiddleware();
-            Assert.Throws<InvalidOperationException>(() => builder.UsePumpCircuitBreaker());
-        }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DirectMiddlewareRegistration_IsValidatedWithoutBuilderState(bool pumpFirst)
+    public void BothBreakers_CanBeRegisteredInEitherOrder(bool pumpFirst)
     {
         var services = new ServiceCollection();
-        Assert.Throws<InvalidOperationException>(() => services.AddInterBus(bus =>
+        services.AddLogging();
+        services.AddInterBus(bus =>
             bus.RegisterConsumer<ConfigurationConsumer>(consumer =>
             {
                 if (pumpFirst) consumer.UsePumpCircuitBreaker();
-                consumer.UseDispatchMiddleware<CircuitBreakerDispatchMiddleware>();
+                consumer.UseCircuitBreakerMiddleware();
                 if (!pumpFirst) consumer.UsePumpCircuitBreaker();
-            })));
+                consumer.Dispatch((_, _, _, _) => Task.CompletedTask);
+            }));
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var middleware = scope.ServiceProvider.GetKeyedServices<IDispatchMiddleware>(typeof(ConfigurationConsumer)).ToArray();
+        Assert.Equal(3, middleware.Length);
+        Assert.IsType<Telemetry.TelemetryDispatchMiddleware>(middleware[0]);
+        Assert.IsType<CircuitBreakerDispatchMiddleware>(middleware[pumpFirst ? 2 : 1]);
     }
 
     [Fact]
@@ -53,6 +44,14 @@ public sealed class PumpCircuitConfigurationTests
     }
 
     private sealed class ConfigurationConsumer : IConsumer;
+
+    [Fact]
+    public void DuplicatePumpBreaker_IsRejected()
+    {
+        var builder = new ConsumerBuilder(new ConsumerDescriptor(typeof(ConfigurationConsumer), new Uri("memory://test")), new ServiceCollection());
+        builder.UsePumpCircuitBreaker();
+        Assert.Throws<InvalidOperationException>(() => builder.UsePumpCircuitBreaker());
+    }
 
     [Fact]
     public void InvalidConfiguration_IsRejected()

@@ -18,6 +18,12 @@ updates:
     exclude-paths:
       - "src/InterBus.TickerQ.OpenSource/InterBus.TickerQ.OpenSource.csproj"
       - "tests/InterBus.TickerQ.OpenSource.Tests/InterBus.TickerQ.OpenSource.Tests.csproj"
+    # .NET SDK 10.0.405 ships Roslyn 5.9.
+    ignore:
+      - dependency-name: "Microsoft.CodeAnalysis.CSharp"
+        versions: ["(5.9.0,)"]
+      - dependency-name: "Microsoft.CodeAnalysis.Analyzers"
+        versions: ["(5.9.0,)"]
     groups:
       dotnet:
         patterns:

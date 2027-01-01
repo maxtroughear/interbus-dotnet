@@ -45,6 +45,6 @@ public class RequestReplyTests(string imageTag, PostgreSqlMessagePumpMode pumpMo
             orderIds.Select(id => client.RequestAsync(new GetOrderStatusRequest(id), ct)));
 
         Assert.That(replies.Select(r => r.OrderId), Is.EquivalentTo(orderIds));
-        Assert.That(replies, Has.All.Matches<GetOrderStatusReply>(r => r.Status == "Shipped"));
+        Assert.That(replies, Has.All.Matches<GetOrderStatusReply>(r => r?.Status == "Shipped"));
     }
 }
